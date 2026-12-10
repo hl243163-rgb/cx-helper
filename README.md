@@ -8,6 +8,9 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Selftest](https://img.shields.io/badge/selftest-49%2F49-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
+[![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
+
+**直接下载**：[Releases → cx-helper.user.js](https://github.com/hl243163-rgb/cx-helper/releases/latest)（Tampermonkey 用户拖进去即用）· 扩展用户走下文「安装」，选中本仓库根目录加载即可。
 
 一个把「刷课、答题、攒题库」三件事做成闭环的学习通（超星/泛雅）网页助手：
 
