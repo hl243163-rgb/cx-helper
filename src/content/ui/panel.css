@@ -117,12 +117,12 @@
 
 #cxp-panel .cxp-foot {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 1fr;
   gap: 6px;
   margin-top: 8px;
 }
 
-#cxp-panel .cxp-foot button { padding: 4px 6px; font-size: 11.5px; }
+#cxp-panel .cxp-foot button { padding: 4px 4px; font-size: 11px; }
 #cxp-panel .cxp-foot button.danger {
   background: rgba(255, 90, 90, 0.18);
   border-color: rgba(255, 90, 90, 0.45);

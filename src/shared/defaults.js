@@ -23,7 +23,8 @@
       autoAnswer: true,          // 章节测验/作业自动答题
       autoSubmit: true,          // 答完自动提交
       submitDelayMs: 1200,       // 提交前等待
-      submitOnlyWhenSolved: true // 有未答题目时不自动提交
+      submitOnlyWhenSolved: true,// 有未答题目时不自动提交
+      submitAnyway: false        // 例外：即使有未答题目也提交（覆盖上一条）
     },
 
     /* 考试页：默认只作答不提交，强制人工复核 */

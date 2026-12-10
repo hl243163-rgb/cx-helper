@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.0-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.1-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-49%2F49-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-55%2F55-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -269,8 +269,9 @@ ok    旧答案未被静默覆盖 → 采用新答案后更新
 ok    force 直接覆盖（采集器权威）
 ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
+ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：49/49
+模块加载：12/12    断言通过：55/55
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -354,7 +355,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 49 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 55 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

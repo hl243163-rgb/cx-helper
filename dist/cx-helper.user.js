@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         CX Helper · 学习通网课助手（xeit 出品）
-// @namespace    https://github.com/xeit/cx-helper
-// @homepageURL  https://github.com/xeit/cx-helper
-// @supportURL   https://github.com/xeit/cx-helper/issues
+// @namespace    https://github.com/hl243163-rgb/cx-helper
+// @homepageURL  https://github.com/hl243163-rgb/cx-helper
+// @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.4.0
+// @version      1.4.1
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
@@ -20,7 +20,7 @@
   window.__cxHelperUserscript = true;
 
   /* 注入面板样式 */
-  var __css = "/* CX Helper · 悬浮控制面板样式 */\n#cxp-panel {\n  position: fixed;\n  right: 18px;\n  bottom: 18px;\n  z-index: 2147483000;\n  width: 306px;\n  font: 12px/1.5 -apple-system, \"Segoe UI\", \"Microsoft YaHei\", sans-serif;\n  color: #e8eef7;\n  background: rgba(18, 22, 30, 0.94);\n  border: 1px solid rgba(96, 168, 255, 0.28);\n  border-radius: 12px;\n  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);\n  backdrop-filter: blur(10px);\n  overflow: hidden;\n  user-select: none;\n}\n\n#cxp-panel.min .cxp-body { display: none; }\n\n#cxp-panel .cxp-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 8px 10px;\n  cursor: move;\n  background: linear-gradient(90deg, rgba(56, 122, 255, 0.26), rgba(56, 122, 255, 0.04));\n}\n\n#cxp-panel .cxp-dot {\n  width: 7px; height: 7px; border-radius: 50%;\n  background: #46d17f; box-shadow: 0 0 8px #46d17f;\n}\n\n#cxp-panel .cxp-title { font-weight: 600; letter-spacing: .3px; }\n\n#cxp-panel .cxp-kind {\n  padding: 1px 6px;\n  border-radius: 6px;\n  background: rgba(86, 156, 255, 0.18);\n  color: #8fc0ff;\n  font-size: 11px;\n}\n\n#cxp-panel .cxp-spacer { flex: 1; }\n\n#cxp-panel button {\n  font: inherit;\n  color: #cfe0f7;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  border-radius: 7px;\n  padding: 3px 8px;\n  cursor: pointer;\n  transition: background .15s, border-color .15s;\n}\n\n#cxp-panel button:hover {\n  background: rgba(86, 156, 255, 0.24);\n  border-color: rgba(86, 156, 255, 0.5);\n}\n\n#cxp-panel .cxp-body { padding: 8px 10px 10px; }\n\n#cxp-panel .cxp-status {\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: #a9bcd4;\n  margin-bottom: 7px;\n  min-height: 17px;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  word-break: break-all;\n}\n\n#cxp-panel .cxp-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }\n\n#cxp-panel .cxp-chip {\n  padding: 2px 8px;\n  border-radius: 20px;\n  font-size: 11px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  color: #9fb3cc;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-chip.on {\n  background: rgba(70, 209, 127, 0.16);\n  border-color: rgba(70, 209, 127, 0.5);\n  color: #7ee6a8;\n}\n\n#cxp-panel .cxp-speed { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }\n#cxp-panel .cxp-speed input[type=\"range\"] { flex: 1; accent-color: #4f9dff; }\n#cxp-panel .cxp-speed b { color: #8fc0ff; min-width: 36px; text-align: right; }\n\n#cxp-panel .cxp-log {\n  height: 108px;\n  overflow-y: auto;\n  padding: 6px 7px 4px;\n  font-size: 11px;\n  line-height: 1.55;\n  color: #9db2cc;\n  background: rgba(0, 0, 0, 0.34);\n  border-radius: 8px;\n  border: 1px solid rgba(255, 255, 255, 0.06);\n  user-select: text;\n}\n\n#cxp-panel .cxp-log div { white-space: pre-wrap; word-break: break-all; }\n#cxp-panel .cxp-log .warn { color: #ffcf6b; }\n#cxp-panel .cxp-log .error { color: #ff8a8a; }\n#cxp-panel .cxp-log .time { color: #5b7191; margin-right: 4px; }\n\n#cxp-panel .cxp-foot {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 6px;\n  margin-top: 8px;\n}\n\n#cxp-panel .cxp-foot button { padding: 4px 6px; font-size: 11.5px; }\n#cxp-panel .cxp-foot button.danger {\n  background: rgba(255, 90, 90, 0.18);\n  border-color: rgba(255, 90, 90, 0.45);\n  color: #ffb3b3;\n}\n\n/* 考试复核清单 */\n#cxp-panel .cxp-review {\n  margin-bottom: 8px;\n  padding: 6px 8px;\n  max-height: 112px;\n  overflow-y: auto;\n  font-size: 11px;\n  line-height: 1.5;\n  color: #ffc9c9;\n  background: rgba(255, 90, 90, 0.09);\n  border: 1px solid rgba(255, 90, 90, 0.3);\n  border-radius: 8px;\n}\n\n#cxp-panel .cxp-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  font-weight: 600;\n  color: #ff9a9a;\n  margin-bottom: 4px;\n}\n\n#cxp-panel .cxp-review-title {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n#cxp-panel .cxp-review-tools { display: flex; gap: 4px; flex: 0 0 auto; }\n\n#cxp-panel .cxp-review-tools .mini {\n  font: inherit;\n  font-size: 10.5px;\n  line-height: 1;\n  padding: 3px 6px;\n  color: #ffd7d7;\n  background: rgba(255, 255, 255, 0.08);\n  border: 1px solid rgba(255, 255, 255, 0.16);\n  border-radius: 6px;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-review-tools .mini:hover { background: rgba(255, 255, 255, 0.16); }\n#cxp-panel .cxp-review-tools .mini.on {\n  background: rgba(255, 159, 67, 0.22);\n  border-color: rgba(255, 159, 67, 0.5);\n  color: #ffd8a8;\n}\n\n#cxp-panel .cxp-review-item {\n  padding: 2px 0;\n  cursor: pointer;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n#cxp-panel .cxp-review-item:hover { color: #fff; text-decoration: underline; }\n\n#cxp-panel .cxp-review-more { color: #d99b9b; padding-top: 2px; }\n\n/* 品牌标记 */\n#cxp-panel .cxp-by {\n  font-size: 10px;\n  letter-spacing: .4px;\n  color: #6f88a8;\n  padding: 1px 5px;\n  border-radius: 5px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.08);\n}\n";
+  var __css = "/* CX Helper · 悬浮控制面板样式 */\n#cxp-panel {\n  position: fixed;\n  right: 18px;\n  bottom: 18px;\n  z-index: 2147483000;\n  width: 306px;\n  font: 12px/1.5 -apple-system, \"Segoe UI\", \"Microsoft YaHei\", sans-serif;\n  color: #e8eef7;\n  background: rgba(18, 22, 30, 0.94);\n  border: 1px solid rgba(96, 168, 255, 0.28);\n  border-radius: 12px;\n  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);\n  backdrop-filter: blur(10px);\n  overflow: hidden;\n  user-select: none;\n}\n\n#cxp-panel.min .cxp-body { display: none; }\n\n#cxp-panel .cxp-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 8px 10px;\n  cursor: move;\n  background: linear-gradient(90deg, rgba(56, 122, 255, 0.26), rgba(56, 122, 255, 0.04));\n}\n\n#cxp-panel .cxp-dot {\n  width: 7px; height: 7px; border-radius: 50%;\n  background: #46d17f; box-shadow: 0 0 8px #46d17f;\n}\n\n#cxp-panel .cxp-title { font-weight: 600; letter-spacing: .3px; }\n\n#cxp-panel .cxp-kind {\n  padding: 1px 6px;\n  border-radius: 6px;\n  background: rgba(86, 156, 255, 0.18);\n  color: #8fc0ff;\n  font-size: 11px;\n}\n\n#cxp-panel .cxp-spacer { flex: 1; }\n\n#cxp-panel button {\n  font: inherit;\n  color: #cfe0f7;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  border-radius: 7px;\n  padding: 3px 8px;\n  cursor: pointer;\n  transition: background .15s, border-color .15s;\n}\n\n#cxp-panel button:hover {\n  background: rgba(86, 156, 255, 0.24);\n  border-color: rgba(86, 156, 255, 0.5);\n}\n\n#cxp-panel .cxp-body { padding: 8px 10px 10px; }\n\n#cxp-panel .cxp-status {\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: #a9bcd4;\n  margin-bottom: 7px;\n  min-height: 17px;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  word-break: break-all;\n}\n\n#cxp-panel .cxp-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }\n\n#cxp-panel .cxp-chip {\n  padding: 2px 8px;\n  border-radius: 20px;\n  font-size: 11px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  color: #9fb3cc;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-chip.on {\n  background: rgba(70, 209, 127, 0.16);\n  border-color: rgba(70, 209, 127, 0.5);\n  color: #7ee6a8;\n}\n\n#cxp-panel .cxp-speed { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }\n#cxp-panel .cxp-speed input[type=\"range\"] { flex: 1; accent-color: #4f9dff; }\n#cxp-panel .cxp-speed b { color: #8fc0ff; min-width: 36px; text-align: right; }\n\n#cxp-panel .cxp-log {\n  height: 108px;\n  overflow-y: auto;\n  padding: 6px 7px 4px;\n  font-size: 11px;\n  line-height: 1.55;\n  color: #9db2cc;\n  background: rgba(0, 0, 0, 0.34);\n  border-radius: 8px;\n  border: 1px solid rgba(255, 255, 255, 0.06);\n  user-select: text;\n}\n\n#cxp-panel .cxp-log div { white-space: pre-wrap; word-break: break-all; }\n#cxp-panel .cxp-log .warn { color: #ffcf6b; }\n#cxp-panel .cxp-log .error { color: #ff8a8a; }\n#cxp-panel .cxp-log .time { color: #5b7191; margin-right: 4px; }\n\n#cxp-panel .cxp-foot {\n  display: grid;\n  grid-template-columns: 1fr 1fr 1fr;\n  gap: 6px;\n  margin-top: 8px;\n}\n\n#cxp-panel .cxp-foot button { padding: 4px 4px; font-size: 11px; }\n#cxp-panel .cxp-foot button.danger {\n  background: rgba(255, 90, 90, 0.18);\n  border-color: rgba(255, 90, 90, 0.45);\n  color: #ffb3b3;\n}\n\n/* 考试复核清单 */\n#cxp-panel .cxp-review {\n  margin-bottom: 8px;\n  padding: 6px 8px;\n  max-height: 112px;\n  overflow-y: auto;\n  font-size: 11px;\n  line-height: 1.5;\n  color: #ffc9c9;\n  background: rgba(255, 90, 90, 0.09);\n  border: 1px solid rgba(255, 90, 90, 0.3);\n  border-radius: 8px;\n}\n\n#cxp-panel .cxp-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  font-weight: 600;\n  color: #ff9a9a;\n  margin-bottom: 4px;\n}\n\n#cxp-panel .cxp-review-title {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n#cxp-panel .cxp-review-tools { display: flex; gap: 4px; flex: 0 0 auto; }\n\n#cxp-panel .cxp-review-tools .mini {\n  font: inherit;\n  font-size: 10.5px;\n  line-height: 1;\n  padding: 3px 6px;\n  color: #ffd7d7;\n  background: rgba(255, 255, 255, 0.08);\n  border: 1px solid rgba(255, 255, 255, 0.16);\n  border-radius: 6px;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-review-tools .mini:hover { background: rgba(255, 255, 255, 0.16); }\n#cxp-panel .cxp-review-tools .mini.on {\n  background: rgba(255, 159, 67, 0.22);\n  border-color: rgba(255, 159, 67, 0.5);\n  color: #ffd8a8;\n}\n\n#cxp-panel .cxp-review-item {\n  padding: 2px 0;\n  cursor: pointer;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n#cxp-panel .cxp-review-item:hover { color: #fff; text-decoration: underline; }\n\n#cxp-panel .cxp-review-more { color: #d99b9b; padding-top: 2px; }\n\n/* 品牌标记 */\n#cxp-panel .cxp-by {\n  font-size: 10px;\n  letter-spacing: .4px;\n  color: #6f88a8;\n  padding: 1px 5px;\n  border-radius: 5px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.08);\n}\n";
   var __style = document.createElement('style');
   __style.id = 'cxp-style';
   __style.textContent = __css;
@@ -34,7 +34,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.4.0';
+  CXP.VERSION = '1.4.1';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -315,7 +315,8 @@
       autoAnswer: true,          // 章节测验/作业自动答题
       autoSubmit: true,          // 答完自动提交
       submitDelayMs: 1200,       // 提交前等待
-      submitOnlyWhenSolved: true // 有未答题目时不自动提交
+      submitOnlyWhenSolved: true,// 有未答题目时不自动提交
+      submitAnyway: false        // 例外：即使有未答题目也提交（覆盖上一条）
     },
 
     /* 考试页：默认只作答不提交，强制人工复核 */
@@ -1393,30 +1394,81 @@
     return '未知';
   };
 
-  const readOptions = (li) => {
+  /* ---------------- 选项识别：兼容 input / div 两种皮肤 ---------------- */
+  const letterOf = (el, fallbackIndex) => {
+    const fallback = String.fromCharCode(65 + fallbackIndex);
+    if (!el) return fallback;
+    const marker = el.querySelector('.num_option, .circle, .opt-letter, .num, i, em, b');
+    const cands = [CXP.text(marker), CXP.text(el).slice(0, 4)];
+    for (let i = 0; i < cands.length; i++) {
+      const m = String(cands[i] || '').match(/^\s*([A-Ha-h])(?=[、.．)）:：\s]|$)/);
+      if (m) return m[1].toUpperCase();
+    }
+    return fallback;
+  };
+
+  const fromInputs = (li) => {
     const inputs = CXP.qa('input[type=radio], input[type=checkbox]', li).filter((i) => !i.disabled);
+    if (!inputs.length) return [];
     return inputs.map((input, i) => {
-      const holder = input.closest('li') || input.closest('label') || input.parentElement;
-      const marked = holder ? CXP.text(holder) : '';
-      const m = marked.match(/^([A-Ha-h])[、.．:：]/);
-      const letter = (m ? m[1] : String.fromCharCode(65 + i)).toUpperCase();
-      return { input, el: holder || input, letter, text: marked };
+      const holder = input.closest('.answerBg') || input.closest('li') || input.closest('label') || input.parentElement;
+      return { input: input, el: holder || input, letter: letterOf(holder, i), text: CXP.text(holder) };
     });
   };
 
+  const fromBlocks = (li, sel) => {
+    const nodes = CXP.qa(sel, li).filter((el) => CXP.isVisible(el) && CXP.text(el).length > 1);
+    if (nodes.length < 2) return [];
+    return nodes.map((el, i) => ({
+      input: el.querySelector('input[type=radio], input[type=checkbox]'),
+      el: el,
+      letter: letterOf(el, i),
+      text: CXP.text(el)
+    }));
+  };
+
+  /** 逐级降级：input → .answerBg → .answerList li → ul.Zy_ulTop li → 普通 ul > li */
+  const readOptions = (li) => {
+    const strategies = [
+      () => fromInputs(li),
+      () => fromBlocks(li, '.answerBg'),
+      () => fromBlocks(li, '.answerList li'),
+      () => fromBlocks(li, 'ul.Zy_ulTop > li'),
+      () => fromBlocks(li, 'ul > li')
+    ];
+    for (let i = 0; i < strategies.length; i++) {
+      let r = [];
+      try { r = strategies[i](); } catch (_) { r = []; }
+      if (r.length >= 2) return r;
+    }
+    return [];
+  };
+
+  const isChosen = (opt) => {
+    if (opt.input && opt.input.checked) return true;
+    const el = opt.el;
+    if (!el) return false;
+    const cls = String(el.className || '') + ' ' + String((el.parentElement && el.parentElement.className) || '');
+    return /(^|\s)(active|on|selected|checked|cur|current)(\s|$)/i.test(cls);
+  };
+
+  /** 先点整行（div 皮肤），再兜底点 input，最后强制 checked + 派发事件 */
   const selectOption = (opt) => {
-    try {
-      if (opt.input.checked) return true;
-      opt.input.click();
-      if (!opt.input.checked) {
+    if (isChosen(opt)) return true;
+    const targets = [opt.el, opt.input].filter(Boolean);
+    for (let i = 0; i < targets.length; i++) {
+      try { targets[i].click(); } catch (_) {}
+      if (isChosen(opt)) return true;
+    }
+    if (opt.input) {
+      try {
         opt.input.checked = true;
         opt.input.dispatchEvent(new Event('input', { bubbles: true }));
         opt.input.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-      return true;
-    } catch (_) {
-      return false;
+        return true;
+      } catch (_) {}
     }
+    return false;
   };
 
   const fillBlanks = (li, answer) => {
@@ -1439,15 +1491,25 @@
   const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE'];
   const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE'];
 
+  /** 去掉选项前缀的 "A、" / "A." / "A）" */
+  const stripLetter = (t) => String(t || '').replace(/^\s*[A-Ha-h]\s*[、.．)）:：]?\s*/, '');
+
   const mapAnswer = (opts, answer, type) => {
     const raw = String(answer == null ? '' : answer).trim();
-    if (!raw) return [];
+    if (!raw || !opts || !opts.length) return [];
 
     const compact = raw.toUpperCase().replace(/[\s,，、;；]+/g, '');
+
+    /* 1. 选项字母 */
     if (/^[A-H]{1,8}$/.test(compact)) {
-      return compact.split('').map((ch) => opts.find((o) => o.letter === ch)).filter(Boolean);
+      const byLetter = compact.split('').map((ch) => opts.find((o) => o.letter === ch)).filter(Boolean);
+      if (byLetter.length === compact.length) return byLetter;
+      /* 字母对不上（皮肤没渲染字母）→ 按 A=0, B=1 位置兜底 */
+      const byIndex = compact.split('').map((ch) => opts[ch.charCodeAt(0) - 65]).filter(Boolean);
+      if (byIndex.length) return byIndex;
     }
 
+    /* 2. 判断题 */
     const up = raw.toUpperCase();
     if (type === '判断' || JUDGE_TRUE.indexOf(up) >= 0 || JUDGE_FALSE.indexOf(up) >= 0) {
       const wantTrue = JUDGE_TRUE.indexOf(up) >= 0;
@@ -1460,28 +1522,44 @@
       return opts.length ? [opts[wantTrue ? 0 : Math.min(1, opts.length - 1)]] : [];
     }
 
+    /* 3. 文本匹配（带前缀剥离 + 双向包含） */
     const target = CXP.norm(raw);
     if (!target) return [];
-    const exact = opts.find((o) => CXP.norm(o.text) === target);
-    if (exact) return [exact];
-    const loose = opts.find((o) => {
-      const t = CXP.norm(o.text).replace(/^[a-h]/, '');
-      return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
-    });
-    return loose ? [loose] : [];
+    let hit = opts.find((o) => CXP.norm(stripLetter(o.text)) === target);
+    if (!hit) {
+      hit = opts.find((o) => {
+        const t = CXP.norm(stripLetter(o.text));
+        return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+      });
+    }
+    if (!hit) {
+      hit = opts.find((o) => {
+        const t = CXP.norm(o.text);
+        return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+      });
+    }
+    return hit ? [hit] : [];
   };
 
   /** 解析单题，供批量求解与二次应用共用 */
   Q.parse = (li) => {
     const rawTitle = readTitle(li);
-    const title = CXP.cleanTitle(rawTitle);
+    let title = CXP.cleanTitle(rawTitle);
+
+    /* 题干把选项也吞进来时（新版部分皮肤），在第一个 " A、" 处截断 */
+    if (title.length > 80) {
+      const cut = title.search(/\s[A-H][、.．)）]\s*\S/);
+      if (cut > 10) title = title.slice(0, cut).trim();
+    }
+
     const type = readType(li, rawTitle);
     const opts = readOptions(li);
+
     return {
-      li,
-      title,
-      type,
-      opts,
+      li: li,
+      title: title,
+      type: type,
+      opts: opts,
       optTexts: opts.map((o) => o.letter + '. ' + o.text),
       hasBlank: CXP.qa('input[type=text], textarea', li).length > 0
     };
@@ -1490,26 +1568,53 @@
   /** 把答案写进页面 */
   Q.apply = (p, answer) => {
     if (!p || !answer) return false;
+
     if (p.type === '填空' || (!p.opts.length && p.hasBlank)) return fillBlanks(p.li, answer);
+
+    if (!p.opts.length) {
+      CXP.log('[识别失败] 这道题没解析出选项（可能又是新皮肤），已记录待补', 'warn');
+      return false;
+    }
+
     const picked = mapAnswer(p.opts, answer, p.type);
-    if (!picked.length) return false;
-    picked.forEach(selectOption);
+    if (!picked.length) {
+      CXP.log('[未写入] 答案「' + answer + '」对不上选项 [' +
+        p.opts.map((o) => o.letter).join('') + '] · 共 ' + p.opts.length + ' 个', 'warn');
+      return false;
+    }
+
+    let ok = 0;
+    for (let i = 0; i < picked.length; i++) {
+      if (selectOption(picked[i])) ok++;
+    }
+
+    if (!ok) {
+      CXP.log('[未写入] 选项点击没生效（自定义 div 结构），可手动点一次再重跑', 'warn');
+      return false;
+    }
     return true;
   };
 
   Q.submit = async () => {
     const bySel = CXP.pickVisible([
       '#tempsave',
+      '#submitBtn',
+      '.submitBtn',
+      '.btnSubmit',
       '.completeBtn',
       '.Btn_blue',
+      '.tiJiao',
       'a[onclick*="saveWork"]',
+      'a[onclick*="submit"]',
       'input[value*="提交"]',
+      'input[value*="交卷"]',
       'button[type=submit]'
     ]);
     let btn = bySel;
     if (!btn) {
       const byText = CXP.qa('a, button, input[type=button], div').filter(
-        (el) => CXP.isVisible(el) && /^(提交|提交作业|保存并提交|交卷|确认提交)$/.test(CXP.text(el))
+        (el) => CXP.isVisible(el) &&
+          /^(提交|提交作业|提交答案|保存并提交|交卷|确认提交|立即提交)$/.test(CXP.text(el))
       );
       btn = byText[0] || null;
     }
@@ -1521,6 +1626,19 @@
     CXP.log('已点击提交并处理确认弹窗');
     return true;
   };
+
+  /** 面板「立即提交」：不看自动提交开关，直接点提交 */
+  Q.submitNow = async () => {
+    if (!findQuestions().length) return false;  // 本 frame 没有题目就静默退出（广播会打到所有 frame）
+    CXP.log('手动触发提交…');
+    const ok = await Q.submit();
+    if (!ok) CXP.log('本页没找到提交/交卷按钮，可能是纯练习页', 'warn');
+    return ok;
+  };
+
+  /** 暴露给自检用 */
+  Q.mapAnswer = mapAnswer;
+  Q.readOptionsOf = (li) => readOptions(li);
 
   Q.tick = async () => {
     if (!CXP.cfg || !CXP.cfg.enabled) return;
@@ -1603,8 +1721,9 @@
       if (exam && CXP.cfg.exam.guard) {
         CXP.log('考试守卫生效：已拦截自动提交，请核对下方清单后手动交卷', 'warn');
       } else if (CXP.cfg.quiz.autoSubmit) {
-        if (CXP.cfg.quiz.submitOnlyWhenSolved && Q.answered < Q.total) {
-          CXP.log('尚有未作答题目，按设置保留手动提交', 'warn');
+        const gate = CXP.cfg.quiz.submitOnlyWhenSolved && !CXP.cfg.quiz.submitAnyway && Q.answered < Q.total;
+        if (gate) {
+          CXP.log('尚有未作答题目，按设置保留手动提交（可关掉「有未答题目时不提交」）', 'warn');
         } else {
           await CXP.sleep(Number(CXP.cfg.quiz.submitDelayMs) || 1200);
           await Q.submit();
@@ -2386,6 +2505,7 @@
         '<div class="cxp-foot">' +
           '<button id="cxp-open">设置</button>' +
           '<button id="cxp-solve">立即答题</button>' +
+          '<button id="cxp-submit" title="直接点本页的提交/交卷按钮">立即提交</button>' +
           '<button id="cxp-collect" title="抓取本页已批改题目与正确答案入库">抓答案</button>' +
           '<button id="cxp-batch" title="在作业/考试列表页启动，自动遍历回看页采集">批量采集</button>' +
         '</div>' +
@@ -2425,8 +2545,14 @@
     root.querySelector('#cxp-open').addEventListener('click', () => CXP.send({ type: 'cx_open_options' }));
 
     root.querySelector('#cxp-solve').addEventListener('click', () => {
-      if (CXP.quiz && CXP.quiz.runNow) CXP.quiz.runNow();
-      else CXP.log('当前 frame 没有测验模块', 'warn');
+      /* 题目可能在任何一层 iframe，广播给所有 frame，由持有题目的那个执行 */
+      CXP.broadcast({ type: 'cmd', cmd: 'solve' });
+      CXP.log('已广播「立即答题」到所有 frame');
+    });
+
+    root.querySelector('#cxp-submit').addEventListener('click', () => {
+      CXP.broadcast({ type: 'cmd', cmd: 'submit' });
+      CXP.log('已广播「立即提交」到所有 frame');
     });
 
     root.querySelector('#cxp-collect').addEventListener('click', async () => {
@@ -2542,7 +2668,7 @@
     } catch (_) {}
   }, 2500);
 
-  /* 顶层指令：切章、复核定位、批量标黄 */
+  /* 顶层指令：切章、复核定位、批量标黄、答题/提交 */
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (!d || d.__cxp !== 1) return;
@@ -2551,6 +2677,8 @@
     if (d.cmd === 'scroll' && CXP.quiz) CXP.quiz.scrollTo(d.idx);
     if (d.cmd === 'mark' && CXP.quiz) CXP.quiz.markAll(d.idx || []);
     if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
+    if (d.cmd === 'solve' && CXP.quiz) CXP.quiz.runNow();
+    if (d.cmd === 'submit' && CXP.quiz) CXP.quiz.submitNow();
   });
 
   /* 来自设置页的指令（批量采集 / 立即答题） */

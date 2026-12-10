@@ -290,6 +290,27 @@ check('采集成功移出待办', CXP.collector.todo.list.length, 1);
 await CXP.collector.todo.clear();
 check('清空待办', CXP.collector.todo.list.length, 0);
 
+/* ---------------- 选项映射（v1.4.1 修复：无字母皮肤 + 文本兜底） ---------------- */
+const OPTS = [
+  { letter: 'A', text: 'A. 油液粘度不适应' },
+  { letter: 'B', text: 'B. 油温过高' },
+  { letter: 'C', text: 'C. 油液污染' },
+  { letter: 'D', text: 'D. 系统漏油' }
+];
+
+check('mapAnswer 按字母命中 D', CXP.quiz.mapAnswer(OPTS, 'D', '单选').map((o) => o.letter), ['D']);
+check('mapAnswer 按选项文本命中', CXP.quiz.mapAnswer(OPTS, '油温过高', '单选').map((o) => o.letter), ['B']);
+check('mapAnswer 多选 AB', CXP.quiz.mapAnswer(OPTS, 'AB', '多选').map((o) => o.letter), ['A', 'B']);
+
+const FLAT = OPTS.map((o, i) => ({ letter: 'A', text: 'A. ' + ['油液粘度不适应', '油温过高', '油液污染', '系统漏油'][i] }));
+check('mapAnswer 皮肤无字母时按位置兜底',
+  CXP.quiz.mapAnswer(FLAT, 'D', '单选').map((o) => o.text), ['A. 系统漏油']);
+
+check('mapAnswer 判断题按语义',
+  CXP.quiz.mapAnswer([{ letter: 'A', text: 'A、正确' }, { letter: 'B', text: 'B、错误' }], '错', '判断').map((o) => o.letter), ['B']);
+
+check('mapAnswer 选项为空时返回空', CXP.quiz.mapAnswer([], 'A', '单选'), []);
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');

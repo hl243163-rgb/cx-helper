@@ -47,7 +47,7 @@
     } catch (_) {}
   }, 2500);
 
-  /* 顶层指令：切章、复核定位、批量标黄 */
+  /* 顶层指令：切章、复核定位、批量标黄、答题/提交 */
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (!d || d.__cxp !== 1) return;
@@ -56,6 +56,8 @@
     if (d.cmd === 'scroll' && CXP.quiz) CXP.quiz.scrollTo(d.idx);
     if (d.cmd === 'mark' && CXP.quiz) CXP.quiz.markAll(d.idx || []);
     if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
+    if (d.cmd === 'solve' && CXP.quiz) CXP.quiz.runNow();
+    if (d.cmd === 'submit' && CXP.quiz) CXP.quiz.submitNow();
   });
 
   /* 来自设置页的指令（批量采集 / 立即答题） */

@@ -222,6 +222,7 @@
         '<div class="cxp-foot">' +
           '<button id="cxp-open">设置</button>' +
           '<button id="cxp-solve">立即答题</button>' +
+          '<button id="cxp-submit" title="直接点本页的提交/交卷按钮">立即提交</button>' +
           '<button id="cxp-collect" title="抓取本页已批改题目与正确答案入库">抓答案</button>' +
           '<button id="cxp-batch" title="在作业/考试列表页启动，自动遍历回看页采集">批量采集</button>' +
         '</div>' +
@@ -261,8 +262,14 @@
     root.querySelector('#cxp-open').addEventListener('click', () => CXP.send({ type: 'cx_open_options' }));
 
     root.querySelector('#cxp-solve').addEventListener('click', () => {
-      if (CXP.quiz && CXP.quiz.runNow) CXP.quiz.runNow();
-      else CXP.log('当前 frame 没有测验模块', 'warn');
+      /* 题目可能在任何一层 iframe，广播给所有 frame，由持有题目的那个执行 */
+      CXP.broadcast({ type: 'cmd', cmd: 'solve' });
+      CXP.log('已广播「立即答题」到所有 frame');
+    });
+
+    root.querySelector('#cxp-submit').addEventListener('click', () => {
+      CXP.broadcast({ type: 'cmd', cmd: 'submit' });
+      CXP.log('已广播「立即提交」到所有 frame');
     });
 
     root.querySelector('#cxp-collect').addEventListener('click', async () => {

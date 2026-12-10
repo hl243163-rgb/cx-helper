@@ -6,7 +6,7 @@
     'enabled',
     'video.autoPlay', 'video.muted', 'video.speed', 'video.skipIntroSec', 'video.quizAuto', 'video.guessOnMiss',
     'nav.autoNext', 'nav.delayMs',
-    'quiz.autoAnswer', 'quiz.autoSubmit', 'quiz.submitOnlyWhenSolved',
+    'quiz.autoAnswer', 'quiz.autoSubmit', 'quiz.submitOnlyWhenSolved', 'quiz.submitAnyway',
     'reader.autoScroll',
     'exam.guard', 'exam.autoAnswer',
     'ai.enabled', 'ai.provider', 'ai.baseUrl', 'ai.apiKey', 'ai.model', 'ai.batchSize',
