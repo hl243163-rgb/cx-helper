@@ -1,0 +1,328 @@
+/* CX Helper · 悬浮面板（仅顶层窗口；子 frame 通过 postMessage 上报日志与状态） */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__panelReady) return;
+  CXP.__panelReady = true;
+  if (window.top !== window) return;
+
+  const P = (CXP.panel = {
+    root: null,
+    logEl: null,
+    statusEl: null,
+    remote: { video: null, exam: null, batch: null },
+    lines: [],
+    reviewCursor: 0,
+    marked: false,
+    reviewSig: ''
+  });
+
+  const mk = (tag, cls, html) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (html != null) n.innerHTML = html;
+    return n;
+  };
+
+  const CHIPS = [
+    { key: 'video.autoPlay', label: '自动播放' },
+    { key: 'video.muted', label: '静音' },
+    { key: 'video.quizAuto', label: '弹窗题' },
+    { key: 'nav.autoNext', label: '下一节' },
+    { key: 'quiz.autoAnswer', label: '自动答题' }
+  ];
+
+  const getPath = (obj, path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
+  const setPath = (obj, path, val) => {
+    const ks = path.split('.');
+    const last = ks.pop();
+    const t = ks.reduce((o, k) => (o[k] = o[k] || {}), obj);
+    t[last] = val;
+  };
+
+  P.push = (line) => {
+    if (!line || !P.logEl) return;
+    P.lines.push(line);
+    if (P.lines.length > 120) P.lines.shift();
+
+    const row = mk('div', line.level === 'warn' ? 'warn' : line.level === 'error' ? 'error' : '');
+    const time = new Date(line.t).toTimeString().slice(0, 8);
+    row.innerHTML = '<span class="time">' + time + '</span>' + String(line.msg)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    P.logEl.appendChild(row);
+    while (P.logEl.children.length > 60) P.logEl.removeChild(P.logEl.firstChild);
+    P.logEl.scrollTop = P.logEl.scrollHeight;
+  };
+
+  P.setStatus = (key, value) => {
+    P.remote[key] = value;
+  };
+
+  const renderChips = () => {
+    const box = P.root.querySelector('.cxp-chips');
+    box.innerHTML = '';
+    CHIPS.forEach((c) => {
+      const chip = mk('span', 'cxp-chip' + (getPath(CXP.cfg, c.key) ? ' on' : ''), c.label);
+      chip.addEventListener('click', async () => {
+        const next = !getPath(CXP.cfg, c.key);
+        setPath(CXP.cfg, c.key, next);
+        chip.classList.toggle('on', next);
+        await CXP.saveCfg();
+      });
+      box.appendChild(chip);
+    });
+  };
+
+  /* ---------------- 考试复核清单 ---------------- */
+  const reviewSignature = (ex) => {
+    if (!ex || !ex.total) return 'none';
+    const ids = (ex.pending || []).map((p) => p.i).join(',');
+    return ex.answered + '/' + ex.total + '|' + ids + '|' + P.reviewCursor + '|' + (P.marked ? 1 : 0);
+  };
+
+  const renderReview = () => {
+    if (!P.root) return;
+    const box = P.root.querySelector('#cxp-review');
+    if (!box) return;
+
+    const ex = P.remote.exam;
+    if (!ex || !ex.total) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      P.reviewSig = 'none';
+      return;
+    }
+
+    const sig = reviewSignature(ex);
+    if (sig === P.reviewSig) { box.style.display = ''; return; }
+    P.reviewSig = sig;
+
+    box.style.display = '';
+    const pending = ex.pending || [];
+    box.innerHTML = '';
+
+    const head = mk('div', 'cxp-review-head');
+    const title = mk('span', 'cxp-review-title');
+    title.textContent = '考试复核 · 已答 ' + ex.answered + '/' + ex.total +
+      (pending.length ? ' · 未答 ' + pending.length : ' · 全部已答');
+    head.appendChild(title);
+
+    if (pending.length) {
+      const tools = mk('span', 'cxp-review-tools');
+
+      const nextBtn = mk('button', 'mini');
+      const cursor = P.reviewCursor % pending.length;
+      nextBtn.textContent = '依次 ' + (cursor + 1) + '/' + pending.length;
+      nextBtn.title = '依次跳到下一个未答题目';
+      nextBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const p = pending[P.reviewCursor % pending.length];
+        P.reviewCursor = (P.reviewCursor + 1) % pending.length;
+        CXP.broadcast({ type: 'cmd', cmd: 'scroll', idx: p.i });
+        renderReview(true);
+      });
+
+      const markBtn = mk('button', 'mini' + (P.marked ? ' on' : ''));
+      markBtn.textContent = P.marked ? '取消标黄' : '全部标黄';
+      markBtn.title = '一次性把所有未答题目标黄，扫一眼就知道哪还空着';
+      markBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        P.marked = !P.marked;
+        if (P.marked) CXP.broadcast({ type: 'cmd', cmd: 'mark', idx: pending.map((p) => p.i) });
+        else CXP.broadcast({ type: 'cmd', cmd: 'unmark' });
+        renderReview(true);
+      });
+
+      tools.appendChild(nextBtn);
+      tools.appendChild(markBtn);
+      head.appendChild(tools);
+    }
+
+    box.appendChild(head);
+
+    pending.slice(0, 6).forEach((p) => {
+      const row = mk('div', 'cxp-review-item');
+      row.textContent = '[' + p.i + '] ' + p.title;
+      row.title = '点击定位到该题';
+      row.addEventListener('click', () => {
+        CXP.broadcast({ type: 'cmd', cmd: 'scroll', idx: p.i });
+      });
+      box.appendChild(row);
+    });
+
+    if (pending.length > 6) {
+      box.appendChild(mk('div', 'cxp-review-more', '还有 ' + (pending.length - 6) + ' 题未答…'));
+    }
+  };
+
+  const refreshStatus = () => {
+    if (!P.statusEl) return;
+
+    const v = P.remote.video;
+    const kind = CXP.kindName(CXP.pageKind());
+    const bank = CXP.bank || { items: [], courses: () => [] };
+    const courseCount = bank.items.length ? bank.courses().length : 0;
+    const s = CXP.solver ? CXP.solver.stats : { bank: 0, tiku: 0, ai: 0 };
+    const ex = P.remote.exam;
+    const bt = P.remote.batch;
+
+    let text;
+    if (v && v.dur) {
+      text = '视频 ' + CXP.fmt(v.time) + '/' + CXP.fmt(v.dur) +
+        ' · ' + Number(v.rate).toFixed(2).replace(/\.?0+$/, '') + 'x' +
+        ' · ' + (v.paused ? '暂停' : '播放');
+    } else {
+      text = kind;
+    }
+
+    text += ' · 题库' + bank.items.length + '/' + courseCount + '课 · 答题' + s.bank + '/' + s.tiku + '/' + s.ai;
+
+    if (ex && ex.total) text += ' · 考试 ' + ex.answered + '/' + ex.total;
+    if (bt && bt.total) text += ' · 采集 ' + bt.i + '/' + bt.total;
+
+    const td = CXP.collector && CXP.collector.todo ? CXP.collector.todo.list.length : 0;
+    if (td) text += ' · 待办 ' + td;
+
+    P.statusEl.textContent = text;
+    renderReview();
+  };
+
+  /* ---------------- 批量采集按钮 ---------------- */
+  const updateBatchLabel = async () => {
+    if (!P.root || !CXP.collector) return;
+    const btn = P.root.querySelector('#cxp-batch');
+    if (!btn) return;
+    let st = null;
+    try { st = await CXP.collector.batch.state(); } catch (_) {}
+    btn.textContent = st ? '停止采集' : '批量采集';
+    btn.classList.toggle('danger', !!st);
+  };
+
+  P.mount = () => {
+    if (document.getElementById('cxp-panel')) return;
+    if (!CXP.cfg || !CXP.cfg.panel || !CXP.cfg.panel.visible) return;
+
+    const root = mk('div');
+    root.id = 'cxp-panel';
+    root.innerHTML =
+      '<div class="cxp-head">' +
+        '<span class="cxp-dot"></span>' +
+        '<span class="cxp-title">CX Helper</span><span class="cxp-by">xeit</span>' +
+        '<span class="cxp-kind">' + CXP.kindName(CXP.pageKind()) + '</span>' +
+        '<span class="cxp-spacer"></span>' +
+        '<button class="cxp-min" title="收起/展开">—</button>' +
+      '</div>' +
+      '<div class="cxp-body">' +
+        '<div class="cxp-status">初始化…</div>' +
+        '<div class="cxp-chips"></div>' +
+        '<div class="cxp-review" id="cxp-review" style="display:none"></div>' +
+        '<div class="cxp-speed"><span>倍速</span>' +
+          '<input type="range" min="1" max="3" step="0.25">' +
+          '<b>' + Number(CXP.cfg.video.speed).toFixed(2).replace(/\.?0+$/, '') + 'x</b></div>' +
+        '<div class="cxp-log"></div>' +
+        '<div class="cxp-foot">' +
+          '<button id="cxp-open">设置</button>' +
+          '<button id="cxp-solve">立即答题</button>' +
+          '<button id="cxp-collect" title="抓取本页已批改题目与正确答案入库">抓答案</button>' +
+          '<button id="cxp-batch" title="在作业/考试列表页启动，自动遍历回看页采集">批量采集</button>' +
+        '</div>' +
+      '</div>';
+
+    document.documentElement.appendChild(root);
+    P.root = root;
+    P.logEl = root.querySelector('.cxp-log');
+    P.statusEl = root.querySelector('.cxp-status');
+
+    renderChips();
+    refreshStatus();
+
+    /* 待办数量：进页面就先读一次 */
+    if (CXP.collector && CXP.collector.todo) {
+      CXP.collector.todo.load().then(() => refreshStatus()).catch(() => {});
+    }
+
+    const speed = root.querySelector('.cxp-speed input');
+    const speedVal = root.querySelector('.cxp-speed b');
+    speed.value = String(CXP.cfg.video.speed);
+    speed.addEventListener('input', async () => {
+      const v = Number(speed.value);
+      speedVal.textContent = v.toFixed(2).replace(/\.?0+$/, '') + 'x';
+      CXP.cfg.video.speed = v;
+      await CXP.saveCfg();
+      if (CXP.video && CXP.video.el) {
+        try { CXP.video.el.playbackRate = v; } catch (_) {}
+      }
+    });
+
+    root.querySelector('.cxp-min').addEventListener('click', (e) => {
+      e.stopPropagation();
+      root.classList.toggle('min');
+    });
+
+    root.querySelector('#cxp-open').addEventListener('click', () => CXP.send({ type: 'cx_open_options' }));
+
+    root.querySelector('#cxp-solve').addEventListener('click', () => {
+      if (CXP.quiz && CXP.quiz.runNow) CXP.quiz.runNow();
+      else CXP.log('当前 frame 没有测验模块', 'warn');
+    });
+
+    root.querySelector('#cxp-collect').addEventListener('click', async () => {
+      if (!CXP.collector) return CXP.log('采集模块未加载', 'warn');
+      const n = await CXP.collector.run();
+      if (n) CXP.log('已抓取 ' + n + ' 题，可在设置页按课程导出');
+    });
+
+    root.querySelector('#cxp-batch').addEventListener('click', async () => {
+      if (!CXP.collector) return CXP.log('采集模块未加载', 'warn');
+      const st = await CXP.collector.batch.state();
+      if (st) await CXP.collector.batch.stop();
+      else await CXP.collector.batch.start();
+      updateBatchLabel();
+    });
+
+    /* 拖动 */
+    const head = root.querySelector('.cxp-head');
+    let drag = null;
+    head.addEventListener('mousedown', (e) => {
+      if (e.target.tagName === 'BUTTON') return;
+      const rect = root.getBoundingClientRect();
+      drag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+      root.style.right = 'auto';
+      root.style.bottom = 'auto';
+      root.style.left = rect.left + 'px';
+      root.style.top = rect.top + 'px';
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!drag) return;
+      const x = Math.max(0, Math.min(window.innerWidth - root.offsetWidth, e.clientX - drag.dx));
+      const y = Math.max(0, Math.min(window.innerHeight - 40, e.clientY - drag.dy));
+      root.style.left = x + 'px';
+      root.style.top = y + 'px';
+    });
+    window.addEventListener('mouseup', () => { drag = null; });
+
+    /* 日志与定时刷新 */
+    CXP.onLog((line) => P.push(line));
+    CXP.logs.slice(-20).forEach((line) => P.push(line));
+    setInterval(refreshStatus, 900);
+    setInterval(updateBatchLabel, 3000);
+    updateBatchLabel();
+
+    /* Alt + X 显隐 */
+    window.addEventListener('keydown', (e) => {
+      if (e.altKey && (e.key === 'x' || e.key === 'X')) {
+        root.style.display = root.style.display === 'none' ? '' : 'none';
+      }
+    });
+
+    /* 接收子 frame 的日志 / 状态 */
+    window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (!d || d.__cxp !== 1) return;
+      if (d.type === 'log') P.push(d.line);
+      else if (d.type === 'status') P.setStatus(d.key, d.value);
+    });
+
+    CXP.log('面板已挂载（Alt+X 显隐）');
+  };
+})();

@@ -1,0 +1,22 @@
+# 依赖与构建产物
+node_modules/
+package-lock.json
+
+# 构建中间产物 / 临时截图
+tools/_*.png
+tools/_*.html
+*.log
+
+# 系统
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# 本地题库备份（含个人答案，不要进仓库）
+cx-bank-*.json
+cx-conflicts-*.json

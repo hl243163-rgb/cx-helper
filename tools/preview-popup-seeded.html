@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>CX Helper · popup 预览（带示例题库）</title>
+  <style>html,body{margin:0;background:#0b0e14;color:#8ba;font:12px/1.6 "Microsoft YaHei",sans-serif;padding:8px}</style>
+</head>
+<body>
+  <p>正在写入示例题库并跳转到设置页…</p>
+  <script>
+    /* 仅用于截图预览：给 localStorage 塞几门课的题库，然后跳到真实设置页 */
+    const items = [];
+    const seed = [
+      ['计算机网络', 'OSI 参考模型共分为几层', '7', '填空', 46],
+      ['数据库原理', '事务的四大特性是什么', 'ACID', '填空', 38],
+      ['Web 前端开发', '以下哪个方法可以阻止事件冒泡', 'B', '单选', 24],
+      ['思想道德与法治', '社会主义核心价值观个人层面的表述是', '爱国敬业诚信友善', '填空', 52],
+      ['大学生心理健康', '情绪 ABC 理论中的 B 表示', '信念', '填空', 18]
+    ];
+    seed.forEach(([course, q, answer, type, count]) => {
+      for (let i = 0; i < count; i++) {
+        items.push({
+          q: i === 0 ? q : q + '（变式 ' + i + '）',
+          answer: answer,
+          type: type,
+          course: course,
+          source: 'demo',
+          t: Date.now()
+        });
+      }
+    });
+    try {
+      localStorage.setItem('cx_bank', JSON.stringify({ version: 3, updated: Date.now(), items: items }));
+      localStorage.setItem('cx_cfg', JSON.stringify({}));
+
+      localStorage.setItem('cx_todo', JSON.stringify([
+        {
+          key: 'workId:880011',
+          url: 'https://mooc1.chaoxing.com/work/doHomeWorkNew?workId=880011',
+          title: '第 3 章 单元测验（未批改）',
+          course: '计算机网络',
+          t: Date.now(),
+          tries: 1
+        },
+        {
+          key: 'workId:880012',
+          url: 'https://mooc1.chaoxing.com/work/doHomeWorkNew?workId=880012',
+          title: '第 4 章 课后作业（未批改）',
+          course: '数据库原理',
+          t: Date.now(),
+          tries: 2
+        }
+      ]));
+
+      localStorage.setItem('cx_conflicts', JSON.stringify([
+        {
+          q: '以下哪个方法可以阻止事件冒泡',
+          course: 'Web 前端开发',
+          oldAnswer: 'B',
+          newAnswer: 'A',
+          source: 'import',
+          t: Date.now()
+        },
+        {
+          q: 'OSI 参考模型共分为几层',
+          course: '计算机网络',
+          oldAnswer: '7',
+          newAnswer: '6',
+          source: 'import',
+          t: Date.now()
+        }
+      ]));
+    } catch (e) {}
+    location.replace('../src/popup/popup.html');
+  </script>
+</body>
+</html>

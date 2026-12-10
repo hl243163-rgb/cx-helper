@@ -1,0 +1,259 @@
+/* CX Helper · 基础工具层：DOM / 文本归一化 / 相似度 / 存储 / 跨 frame 通信 */
+(() => {
+  const CXP = (window.CXP = window.CXP || {});
+  if (CXP.__utilReady) return;
+  CXP.__utilReady = true;
+
+  CXP.VERSION = '1.4.0';
+  CXP.logs = [];
+  CXP.listeners = [];
+  CXP.status = CXP.status || {};
+
+  /* ---------------- 日志 ---------------- */
+  const isTop = () => {
+    try { return window.top === window; } catch (_) { return false; }
+  };
+
+  CXP.toTop = (msg) => {
+    try {
+      if (isTop()) return;
+      window.top.postMessage(Object.assign({ __cxp: 1 }, msg), '*');
+    } catch (_) {}
+  };
+
+  CXP.log = (msg, level = 'info') => {
+    const line = { t: Date.now(), level, msg: String(msg), from: location.pathname.split('/').pop() || 'frame' };
+    CXP.logs.push(line);
+    if (CXP.logs.length > 400) CXP.logs.shift();
+    CXP.listeners.forEach((fn) => { try { fn(line); } catch (_) {} });
+    if (!isTop()) CXP.toTop({ type: 'log', line });
+    const tag = '[CX Helper]';
+    if (level === 'error') console.warn(tag, msg);
+    else if (level === 'warn') console.info(tag, msg);
+    else console.log(tag, msg);
+  };
+
+  CXP.onLog = (fn) => {
+    CXP.listeners.push(fn);
+    return () => { CXP.listeners = CXP.listeners.filter((f) => f !== fn); };
+  };
+
+  /* ---------------- 基础 ---------------- */
+  CXP.sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  CXP.fmt = (sec) => {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    return m + ':' + String(s % 60).padStart(2, '0');
+  };
+
+  CXP.q = (sel, root) => {
+    try { return (root || document).querySelector(sel); } catch (_) { return null; }
+  };
+
+  CXP.qa = (sel, root) => {
+    try { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); } catch (_) { return []; }
+  };
+
+  CXP.isVisible = (el) => {
+    if (!el || !el.isConnected) return false;
+    if (!el.getClientRects().length) return false;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none') return false;
+    return Number(st.opacity || 1) > 0.05;
+  };
+
+  CXP.pick = (sels, root) => {
+    for (let i = 0; i < sels.length; i++) {
+      const el = CXP.q(sels[i], root);
+      if (el) return el;
+    }
+    return null;
+  };
+
+  CXP.pickVisible = (sels, root) => {
+    for (let i = 0; i < sels.length; i++) {
+      const list = CXP.qa(sels[i], root);
+      for (let j = 0; j < list.length; j++) if (CXP.isVisible(list[j])) return list[j];
+    }
+    return null;
+  };
+
+  CXP.pickAllVisible = (sels, root) => {
+    for (let i = 0; i < sels.length; i++) {
+      const list = CXP.qa(sels[i], root).filter(CXP.isVisible);
+      if (list.length) return list;
+    }
+    return [];
+  };
+
+  CXP.text = (el) => (el ? String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '');
+
+  CXP.attr = (el, name) => (el && el.getAttribute ? el.getAttribute(name) || '' : '');
+
+  /* ---------------- 文本归一化 ---------------- */
+  const FULLWIDTH = /[\uFF01-\uFF5E]/g;
+
+  CXP.norm = (input) => String(input == null ? '' : input)
+    .replace(FULLWIDTH, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/\u3000/g, ' ')
+    .replace(/^\s*(?:第\s*)?\d+\s*(?:题)?\s*[、.．)）]\s*/, '')
+    .replace(/[（(]\s*[)）]/g, '')
+    .replace(/[\s\u00a0]+/g, '')
+    .replace(/[“”"'‘’`·]/g, '')
+    .replace(/[，。；：、！？,.;:!?~—\-_/\\|\[\]{}<>《》]/g, '')
+    .toLowerCase();
+
+  /** 去掉题号与【单选题】这类题型标签，保留纯题干 */
+  CXP.cleanTitle = (raw) => String(raw || '')
+    .replace(/^\s*\d+\s*[、.．)）]\s*/, '')
+    .replace(/[【\[][^】\]]{0,8}?(?:单选|多选|判断|填空|简答|论述|名词解释|不定项)[^】\]]{0,4}[】\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const bigrams = (s) => {
+    const out = new Map();
+    for (let i = 0; i < s.length - 1; i++) {
+      const g = s.slice(i, i + 2);
+      out.set(g, (out.get(g) || 0) + 1);
+    }
+    return out;
+  };
+
+  /** Dice 系数，按字符二元组，0~1 */
+  CXP.similar = (a, b) => {
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    if (a.length < 2 || b.length < 2) return 0;
+    const A = bigrams(a);
+    const B = bigrams(b);
+    let inter = 0;
+    let total = 0;
+    A.forEach((n, g) => { total += n; if (B.has(g)) inter += Math.min(n, B.get(g)); });
+    B.forEach((n) => { total += n; });
+    return (2 * inter) / total;
+  };
+
+  /* ---------------- 冷却器 ---------------- */
+  const cool = new Map();
+  CXP.cooldown = (key, ms) => {
+    const now = Date.now();
+    const last = cool.get(key) || 0;
+    if (now - last < ms) return false;
+    cool.set(key, now);
+    return true;
+  };
+
+  CXP.waitFor = async (fn, opt) => {
+    const o = Object.assign({ timeout: 20000, interval: 400 }, opt || {});
+    const end = Date.now() + o.timeout;
+    while (Date.now() < end) {
+      try { const v = fn(); if (v) return v; } catch (_) {}
+      await CXP.sleep(o.interval);
+    }
+    return null;
+  };
+
+  /* ---------------- 存储（扩展 / userscript 双兼容） ---------------- */
+  const hasExtStorage = () => {
+    try { return typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local; } catch (_) { return false; }
+  };
+
+  CXP.store = {
+    get(key) {
+      return new Promise((resolve) => {
+        if (hasExtStorage()) {
+          try {
+            chrome.storage.local.get([key], (res) => resolve(res ? res[key] : undefined));
+            return;
+          } catch (_) {}
+        }
+        try { resolve(JSON.parse(localStorage.getItem(key) || 'null')); } catch (_) { resolve(null); }
+      });
+    },
+    set(key, value) {
+      return new Promise((resolve) => {
+        if (hasExtStorage()) {
+          try {
+            chrome.storage.local.set({ [key]: value }, () => resolve(true));
+            return;
+          } catch (_) {}
+        }
+        try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
+        resolve(true);
+      });
+    }
+  };
+
+  CXP.send = (msg) => new Promise((resolve) => {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage(msg, (res) => { void chrome.runtime.lastError; resolve(res || null); });
+        return;
+      }
+    } catch (_) {}
+    resolve(null);
+  });
+
+  /* ---------------- 跨 frame 广播 ---------------- */
+  CXP.broadcast = (msg) => {
+    const payload = Object.assign({ __cxp: 1 }, msg);
+    const walk = (win, depth) => {
+      if (depth > 8) return;
+      try { win.postMessage(payload, '*'); } catch (_) {}
+      let len = 0;
+      try { len = win.frames.length; } catch (_) { return; }
+      for (let i = 0; i < len; i++) {
+        let child = null;
+        try { child = win.frames[i]; } catch (_) { continue; }
+        if (child) walk(child, depth + 1);
+      }
+    };
+    try { walk(window.top, 0); } catch (_) { walk(window, 0); }
+  };
+
+  /** 当前课程名：优先页面上的课程标题，其次文档标题首段 */
+  CXP.courseName = () => {
+    const sels = ['#courseName', '.courseName', '.course-name', '[class*="courseName"]', '.course_title', '#course_title', '.courseTitle'];
+    const el = CXP.pickVisible(sels) || CXP.pick(sels);
+    const name = el ? CXP.text(el) : '';
+    if (name && name.length <= 40) return name;
+    const t = String(document.title || '').replace(/\s+/g, ' ').trim();
+    const seg = t.split(/[-_—|·]/)[0].trim();
+    return seg && seg.length <= 40 ? seg : '';
+  };
+
+  /* ---------------- 页面类型 ---------------- */
+  CXP.pageKind = () => {
+    const href = location.href;
+    if (/\/work\/doHomeWork|dowork|work\/doWork|homework/i.test(href)) return 'homework';
+    if (/\/exam\/test|\/mooc2\/exam/i.test(href)) return 'exam';
+    if (/ananas\/modules\/video|videoplay/i.test(href)) return 'video';
+    if (/studentstudy|knowledge\/cards/i.test(href)) return 'study';
+    return 'other';
+  };
+
+  CXP.kindName = (k) => ({
+    study: '章节学习页',
+    homework: '测验/作业页',
+    exam: '考试页',
+    video: '视频播放器',
+    other: '其他页面'
+  }[k] || '未知');
+
+  /* ---------------- 弹窗确认（作业提交确认框等） ---------------- */
+  CXP.clickConfirm = async (wordRe) => {
+    const re = wordRe || /^(确定|确认|是|继续|好|我知道了)$/;
+    const MODAL = '[class*="layer"],[class*="pop"],[class*="dialog"],[class*="mask"],[class*="confirm"],[id*="pop"],[id*="confirm"],[id*="dialog"]';
+    const cands = CXP.qa('a, button, span, div, input[type=button]').filter((el) => {
+      if (!CXP.isVisible(el)) return false;
+      if (!re.test(CXP.text(el))) return false;
+      if (el.closest('.questionLi, .Zy_TItle, .answerList, .ans-videoquiz')) return false;
+      return !!el.closest(MODAL);
+    });
+    if (!cands.length) return false;
+    cands[cands.length - 1].click();
+    await CXP.sleep(500);
+    return true;
+  };
+})();

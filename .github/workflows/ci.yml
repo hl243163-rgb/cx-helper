@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: validate + selftest + build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 校验 manifest 与引用文件
+        run: node tools/validate.mjs
+
+      - name: 逻辑自检（49 条断言）
+        run: node tools/selftest.mjs
+
+      - name: 构建 userscript
+        run: node tools/build-userscript.mjs
+
+      - name: 上传 userscript 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: cx-helper-userscript
+          path: dist/cx-helper.user.js
+          if-no-files-found: error

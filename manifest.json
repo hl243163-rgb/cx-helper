@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "CX Helper · 学习通网课助手（xeit 出品）",
+  "short_name": "CX Helper",
+  "version": "1.4.0",
+  "author": "xeit",
+  "homepage_url": "https://github.com/xeit/cx-helper",
+  "description": "xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。",
+  "minimum_chrome_version": "110",
+  "permissions": ["storage"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "host_permissions": ["*://*.chaoxing.com/*", "*://*.edu.cn/*"],
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "action": {
+    "default_title": "CX Helper（xeit 出品）",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_ui": {
+    "page": "src/popup/popup.html",
+    "open_in_tab": true
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.chaoxing.com/*", "*://*.edu.cn/*"],
+      "js": [
+        "src/content/core/util.js",
+        "src/shared/defaults.js",
+        "src/content/core/config.js",
+        "src/content/core/bank.js",
+        "src/content/core/solver.js",
+        "src/content/modules/video.js",
+        "src/content/modules/quiz.js",
+        "src/content/modules/collector.js",
+        "src/content/modules/nav.js",
+        "src/content/modules/reader.js",
+        "src/content/ui/panel.js",
+        "src/content/boot.js"
+      ],
+      "css": ["src/content/ui/panel.css"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/*", "src/content/ui/*"],
+      "matches": ["*://*.chaoxing.com/*", "*://*.edu.cn/*"]
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>CX Helper · 面板预览</title>
+  <link rel="stylesheet" href="../src/content/ui/panel.css" />
+  <style>
+    html, body { margin: 0; height: 100%; font: 13px/1.6 "Microsoft YaHei", sans-serif; background: #eef2f7; color: #22303f; }
+    .bar { height: 46px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: #fff; border-bottom: 1px solid #dde4ee; font-size: 13px; }
+    .bar b { color: #1a63d8; }
+    .bar .next { margin-left: auto; padding: 5px 14px; border-radius: 6px; background: #1a63d8; color: #fff; font-size: 12px; }
+    .wrap { display: flex; gap: 14px; padding: 14px; }
+    .player { flex: 1; height: 300px; border-radius: 10px; background: linear-gradient(135deg, #1b2431, #35445c); display: flex; align-items: center; justify-content: center; color: #9fb6d4; font-size: 13px; }
+    .side { width: 230px; background: #fff; border: 1px solid #dde4ee; border-radius: 10px; padding: 10px; }
+    .side h4 { margin: 0 0 8px; font-size: 12px; color: #5b6b80; }
+    .side div { padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #45566b; }
+    .side div.on { background: #e8f0ff; color: #1a63d8; }
+    .quiz { margin: 0 14px; padding: 10px 12px; border-radius: 8px; background: #fff; border: 1px solid #dde4ee; font-size: 12px; color: #55677d; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <b>Web 前端开发</b><span>第 3 章 · 事件与异步</span>
+    <span class="next">下一节</span>
+  </div>
+  <div class="wrap">
+    <div class="player">视频播放器区域（1.5x / 已静音 / 自动续播）</div>
+    <div class="side">
+      <h4>章节目录</h4>
+      <div>3.1 DOM 基础</div>
+      <div class="on">3.2 事件模型 · 任务点 1</div>
+      <div>3.3 定时器与 Promise</div>
+      <div>3.4 章节测验</div>
+    </div>
+  </div>
+  <div class="quiz">检测到测验页面，共 8 题，开始作答…</div>
+
+  <script src="../src/content/core/util.js"></script>
+  <script src="../src/shared/defaults.js"></script>
+  <script src="../src/content/core/config.js"></script>
+  <script src="../src/content/core/bank.js"></script>
+  <script src="../src/content/ui/panel.js"></script>
+  <script>
+    (async () => {
+      await CXP.loadCfg();
+      await CXP.bank.load();
+      CXP.bank.items = [{ q: '示例题', answer: 'A' }];
+      CXP.bank.stats = { hit: 12, miss: 3, ai: 1 };
+      CXP.solver = { stats: { bank: 12, tiku: 3, ai: 5, miss: 1 } };
+      CXP.panel.mount();
+      CXP.panel.setStatus('video', { time: 412, dur: 1380, rate: 1.5, paused: false, muted: true });
+      CXP.panel.setStatus('exam', {
+        total: 8,
+        answered: 5,
+        pending: [
+          { i: 2, title: '简述事件委托的原理与适用场景' },
+          { i: 5, title: '以下哪个不是事件流的阶段' },
+          { i: 8, title: '阻止表单默认提交行为的方法' }
+        ]
+      });
+      CXP.panel.setStatus('batch', { total: 12, i: 4, added: 63 });
+      CXP.log('已接管 <video> 元素');
+      CXP.log('[本地题库] 事件冒泡的顺序是… → A');
+      CXP.log('[AI] 以下哪个方法可以阻止事件冒泡？… → B');
+      CXP.log('作答结束：8/8 · 本地 12 · 外部 3 · AI 5 · 未解 0');
+      CXP.log('考试守卫生效：已拦截自动提交，请核对清单后手动交卷', 'warn');
+      CXP.log('批量采集 4/12：解析本页答案');
+    })();
+  </script>
+</body>
+</html>

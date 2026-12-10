@@ -1,0 +1,2598 @@
+// ==UserScript==
+// @name         CX Helper · 学习通网课助手（xeit 出品）
+// @namespace    https://github.com/xeit/cx-helper
+// @homepageURL  https://github.com/xeit/cx-helper
+// @supportURL   https://github.com/xeit/cx-helper/issues
+// @author       xeit
+// @license      MIT
+// @version      1.4.0
+// @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
+// @match        *://*.chaoxing.com/*
+// @match        *://*.edu.cn/*
+// @run-at       document-idle
+// @grant        none
+// @noframes     false
+// ==/UserScript==
+
+(function () {
+  'use strict';
+  if (window.__cxHelperUserscript) return;
+  window.__cxHelperUserscript = true;
+
+  /* 注入面板样式 */
+  var __css = "/* CX Helper · 悬浮控制面板样式 */\n#cxp-panel {\n  position: fixed;\n  right: 18px;\n  bottom: 18px;\n  z-index: 2147483000;\n  width: 306px;\n  font: 12px/1.5 -apple-system, \"Segoe UI\", \"Microsoft YaHei\", sans-serif;\n  color: #e8eef7;\n  background: rgba(18, 22, 30, 0.94);\n  border: 1px solid rgba(96, 168, 255, 0.28);\n  border-radius: 12px;\n  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);\n  backdrop-filter: blur(10px);\n  overflow: hidden;\n  user-select: none;\n}\n\n#cxp-panel.min .cxp-body { display: none; }\n\n#cxp-panel .cxp-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 8px 10px;\n  cursor: move;\n  background: linear-gradient(90deg, rgba(56, 122, 255, 0.26), rgba(56, 122, 255, 0.04));\n}\n\n#cxp-panel .cxp-dot {\n  width: 7px; height: 7px; border-radius: 50%;\n  background: #46d17f; box-shadow: 0 0 8px #46d17f;\n}\n\n#cxp-panel .cxp-title { font-weight: 600; letter-spacing: .3px; }\n\n#cxp-panel .cxp-kind {\n  padding: 1px 6px;\n  border-radius: 6px;\n  background: rgba(86, 156, 255, 0.18);\n  color: #8fc0ff;\n  font-size: 11px;\n}\n\n#cxp-panel .cxp-spacer { flex: 1; }\n\n#cxp-panel button {\n  font: inherit;\n  color: #cfe0f7;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  border-radius: 7px;\n  padding: 3px 8px;\n  cursor: pointer;\n  transition: background .15s, border-color .15s;\n}\n\n#cxp-panel button:hover {\n  background: rgba(86, 156, 255, 0.24);\n  border-color: rgba(86, 156, 255, 0.5);\n}\n\n#cxp-panel .cxp-body { padding: 8px 10px 10px; }\n\n#cxp-panel .cxp-status {\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: #a9bcd4;\n  margin-bottom: 7px;\n  min-height: 17px;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  word-break: break-all;\n}\n\n#cxp-panel .cxp-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }\n\n#cxp-panel .cxp-chip {\n  padding: 2px 8px;\n  border-radius: 20px;\n  font-size: 11px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  color: #9fb3cc;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-chip.on {\n  background: rgba(70, 209, 127, 0.16);\n  border-color: rgba(70, 209, 127, 0.5);\n  color: #7ee6a8;\n}\n\n#cxp-panel .cxp-speed { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }\n#cxp-panel .cxp-speed input[type=\"range\"] { flex: 1; accent-color: #4f9dff; }\n#cxp-panel .cxp-speed b { color: #8fc0ff; min-width: 36px; text-align: right; }\n\n#cxp-panel .cxp-log {\n  height: 108px;\n  overflow-y: auto;\n  padding: 6px 7px 4px;\n  font-size: 11px;\n  line-height: 1.55;\n  color: #9db2cc;\n  background: rgba(0, 0, 0, 0.34);\n  border-radius: 8px;\n  border: 1px solid rgba(255, 255, 255, 0.06);\n  user-select: text;\n}\n\n#cxp-panel .cxp-log div { white-space: pre-wrap; word-break: break-all; }\n#cxp-panel .cxp-log .warn { color: #ffcf6b; }\n#cxp-panel .cxp-log .error { color: #ff8a8a; }\n#cxp-panel .cxp-log .time { color: #5b7191; margin-right: 4px; }\n\n#cxp-panel .cxp-foot {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 6px;\n  margin-top: 8px;\n}\n\n#cxp-panel .cxp-foot button { padding: 4px 6px; font-size: 11.5px; }\n#cxp-panel .cxp-foot button.danger {\n  background: rgba(255, 90, 90, 0.18);\n  border-color: rgba(255, 90, 90, 0.45);\n  color: #ffb3b3;\n}\n\n/* 考试复核清单 */\n#cxp-panel .cxp-review {\n  margin-bottom: 8px;\n  padding: 6px 8px;\n  max-height: 112px;\n  overflow-y: auto;\n  font-size: 11px;\n  line-height: 1.5;\n  color: #ffc9c9;\n  background: rgba(255, 90, 90, 0.09);\n  border: 1px solid rgba(255, 90, 90, 0.3);\n  border-radius: 8px;\n}\n\n#cxp-panel .cxp-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  font-weight: 600;\n  color: #ff9a9a;\n  margin-bottom: 4px;\n}\n\n#cxp-panel .cxp-review-title {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n#cxp-panel .cxp-review-tools { display: flex; gap: 4px; flex: 0 0 auto; }\n\n#cxp-panel .cxp-review-tools .mini {\n  font: inherit;\n  font-size: 10.5px;\n  line-height: 1;\n  padding: 3px 6px;\n  color: #ffd7d7;\n  background: rgba(255, 255, 255, 0.08);\n  border: 1px solid rgba(255, 255, 255, 0.16);\n  border-radius: 6px;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-review-tools .mini:hover { background: rgba(255, 255, 255, 0.16); }\n#cxp-panel .cxp-review-tools .mini.on {\n  background: rgba(255, 159, 67, 0.22);\n  border-color: rgba(255, 159, 67, 0.5);\n  color: #ffd8a8;\n}\n\n#cxp-panel .cxp-review-item {\n  padding: 2px 0;\n  cursor: pointer;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n#cxp-panel .cxp-review-item:hover { color: #fff; text-decoration: underline; }\n\n#cxp-panel .cxp-review-more { color: #d99b9b; padding-top: 2px; }\n\n/* 品牌标记 */\n#cxp-panel .cxp-by {\n  font-size: 10px;\n  letter-spacing: .4px;\n  color: #6f88a8;\n  padding: 1px 5px;\n  border-radius: 5px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.08);\n}\n";
+  var __style = document.createElement('style');
+  __style.id = 'cxp-style';
+  __style.textContent = __css;
+  (document.head || document.documentElement).appendChild(__style);
+})();
+
+/* ===================== src/content/core/util.js ===================== */
+/* CX Helper · 基础工具层：DOM / 文本归一化 / 相似度 / 存储 / 跨 frame 通信 */
+(() => {
+  const CXP = (window.CXP = window.CXP || {});
+  if (CXP.__utilReady) return;
+  CXP.__utilReady = true;
+
+  CXP.VERSION = '1.4.0';
+  CXP.logs = [];
+  CXP.listeners = [];
+  CXP.status = CXP.status || {};
+
+  /* ---------------- 日志 ---------------- */
+  const isTop = () => {
+    try { return window.top === window; } catch (_) { return false; }
+  };
+
+  CXP.toTop = (msg) => {
+    try {
+      if (isTop()) return;
+      window.top.postMessage(Object.assign({ __cxp: 1 }, msg), '*');
+    } catch (_) {}
+  };
+
+  CXP.log = (msg, level = 'info') => {
+    const line = { t: Date.now(), level, msg: String(msg), from: location.pathname.split('/').pop() || 'frame' };
+    CXP.logs.push(line);
+    if (CXP.logs.length > 400) CXP.logs.shift();
+    CXP.listeners.forEach((fn) => { try { fn(line); } catch (_) {} });
+    if (!isTop()) CXP.toTop({ type: 'log', line });
+    const tag = '[CX Helper]';
+    if (level === 'error') console.warn(tag, msg);
+    else if (level === 'warn') console.info(tag, msg);
+    else console.log(tag, msg);
+  };
+
+  CXP.onLog = (fn) => {
+    CXP.listeners.push(fn);
+    return () => { CXP.listeners = CXP.listeners.filter((f) => f !== fn); };
+  };
+
+  /* ---------------- 基础 ---------------- */
+  CXP.sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  CXP.fmt = (sec) => {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    return m + ':' + String(s % 60).padStart(2, '0');
+  };
+
+  CXP.q = (sel, root) => {
+    try { return (root || document).querySelector(sel); } catch (_) { return null; }
+  };
+
+  CXP.qa = (sel, root) => {
+    try { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); } catch (_) { return []; }
+  };
+
+  CXP.isVisible = (el) => {
+    if (!el || !el.isConnected) return false;
+    if (!el.getClientRects().length) return false;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none') return false;
+    return Number(st.opacity || 1) > 0.05;
+  };
+
+  CXP.pick = (sels, root) => {
+    for (let i = 0; i < sels.length; i++) {
+      const el = CXP.q(sels[i], root);
+      if (el) return el;
+    }
+    return null;
+  };
+
+  CXP.pickVisible = (sels, root) => {
+    for (let i = 0; i < sels.length; i++) {
+      const list = CXP.qa(sels[i], root);
+      for (let j = 0; j < list.length; j++) if (CXP.isVisible(list[j])) return list[j];
+    }
+    return null;
+  };
+
+  CXP.pickAllVisible = (sels, root) => {
+    for (let i = 0; i < sels.length; i++) {
+      const list = CXP.qa(sels[i], root).filter(CXP.isVisible);
+      if (list.length) return list;
+    }
+    return [];
+  };
+
+  CXP.text = (el) => (el ? String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '');
+
+  CXP.attr = (el, name) => (el && el.getAttribute ? el.getAttribute(name) || '' : '');
+
+  /* ---------------- 文本归一化 ---------------- */
+  const FULLWIDTH = /[\uFF01-\uFF5E]/g;
+
+  CXP.norm = (input) => String(input == null ? '' : input)
+    .replace(FULLWIDTH, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/\u3000/g, ' ')
+    .replace(/^\s*(?:第\s*)?\d+\s*(?:题)?\s*[、.．)）]\s*/, '')
+    .replace(/[（(]\s*[)）]/g, '')
+    .replace(/[\s\u00a0]+/g, '')
+    .replace(/[“”"'‘’`·]/g, '')
+    .replace(/[，。；：、！？,.;:!?~—\-_/\\|\[\]{}<>《》]/g, '')
+    .toLowerCase();
+
+  /** 去掉题号与【单选题】这类题型标签，保留纯题干 */
+  CXP.cleanTitle = (raw) => String(raw || '')
+    .replace(/^\s*\d+\s*[、.．)）]\s*/, '')
+    .replace(/[【\[][^】\]]{0,8}?(?:单选|多选|判断|填空|简答|论述|名词解释|不定项)[^】\]]{0,4}[】\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const bigrams = (s) => {
+    const out = new Map();
+    for (let i = 0; i < s.length - 1; i++) {
+      const g = s.slice(i, i + 2);
+      out.set(g, (out.get(g) || 0) + 1);
+    }
+    return out;
+  };
+
+  /** Dice 系数，按字符二元组，0~1 */
+  CXP.similar = (a, b) => {
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    if (a.length < 2 || b.length < 2) return 0;
+    const A = bigrams(a);
+    const B = bigrams(b);
+    let inter = 0;
+    let total = 0;
+    A.forEach((n, g) => { total += n; if (B.has(g)) inter += Math.min(n, B.get(g)); });
+    B.forEach((n) => { total += n; });
+    return (2 * inter) / total;
+  };
+
+  /* ---------------- 冷却器 ---------------- */
+  const cool = new Map();
+  CXP.cooldown = (key, ms) => {
+    const now = Date.now();
+    const last = cool.get(key) || 0;
+    if (now - last < ms) return false;
+    cool.set(key, now);
+    return true;
+  };
+
+  CXP.waitFor = async (fn, opt) => {
+    const o = Object.assign({ timeout: 20000, interval: 400 }, opt || {});
+    const end = Date.now() + o.timeout;
+    while (Date.now() < end) {
+      try { const v = fn(); if (v) return v; } catch (_) {}
+      await CXP.sleep(o.interval);
+    }
+    return null;
+  };
+
+  /* ---------------- 存储（扩展 / userscript 双兼容） ---------------- */
+  const hasExtStorage = () => {
+    try { return typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local; } catch (_) { return false; }
+  };
+
+  CXP.store = {
+    get(key) {
+      return new Promise((resolve) => {
+        if (hasExtStorage()) {
+          try {
+            chrome.storage.local.get([key], (res) => resolve(res ? res[key] : undefined));
+            return;
+          } catch (_) {}
+        }
+        try { resolve(JSON.parse(localStorage.getItem(key) || 'null')); } catch (_) { resolve(null); }
+      });
+    },
+    set(key, value) {
+      return new Promise((resolve) => {
+        if (hasExtStorage()) {
+          try {
+            chrome.storage.local.set({ [key]: value }, () => resolve(true));
+            return;
+          } catch (_) {}
+        }
+        try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
+        resolve(true);
+      });
+    }
+  };
+
+  CXP.send = (msg) => new Promise((resolve) => {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage(msg, (res) => { void chrome.runtime.lastError; resolve(res || null); });
+        return;
+      }
+    } catch (_) {}
+    resolve(null);
+  });
+
+  /* ---------------- 跨 frame 广播 ---------------- */
+  CXP.broadcast = (msg) => {
+    const payload = Object.assign({ __cxp: 1 }, msg);
+    const walk = (win, depth) => {
+      if (depth > 8) return;
+      try { win.postMessage(payload, '*'); } catch (_) {}
+      let len = 0;
+      try { len = win.frames.length; } catch (_) { return; }
+      for (let i = 0; i < len; i++) {
+        let child = null;
+        try { child = win.frames[i]; } catch (_) { continue; }
+        if (child) walk(child, depth + 1);
+      }
+    };
+    try { walk(window.top, 0); } catch (_) { walk(window, 0); }
+  };
+
+  /** 当前课程名：优先页面上的课程标题，其次文档标题首段 */
+  CXP.courseName = () => {
+    const sels = ['#courseName', '.courseName', '.course-name', '[class*="courseName"]', '.course_title', '#course_title', '.courseTitle'];
+    const el = CXP.pickVisible(sels) || CXP.pick(sels);
+    const name = el ? CXP.text(el) : '';
+    if (name && name.length <= 40) return name;
+    const t = String(document.title || '').replace(/\s+/g, ' ').trim();
+    const seg = t.split(/[-_—|·]/)[0].trim();
+    return seg && seg.length <= 40 ? seg : '';
+  };
+
+  /* ---------------- 页面类型 ---------------- */
+  CXP.pageKind = () => {
+    const href = location.href;
+    if (/\/work\/doHomeWork|dowork|work\/doWork|homework/i.test(href)) return 'homework';
+    if (/\/exam\/test|\/mooc2\/exam/i.test(href)) return 'exam';
+    if (/ananas\/modules\/video|videoplay/i.test(href)) return 'video';
+    if (/studentstudy|knowledge\/cards/i.test(href)) return 'study';
+    return 'other';
+  };
+
+  CXP.kindName = (k) => ({
+    study: '章节学习页',
+    homework: '测验/作业页',
+    exam: '考试页',
+    video: '视频播放器',
+    other: '其他页面'
+  }[k] || '未知');
+
+  /* ---------------- 弹窗确认（作业提交确认框等） ---------------- */
+  CXP.clickConfirm = async (wordRe) => {
+    const re = wordRe || /^(确定|确认|是|继续|好|我知道了)$/;
+    const MODAL = '[class*="layer"],[class*="pop"],[class*="dialog"],[class*="mask"],[class*="confirm"],[id*="pop"],[id*="confirm"],[id*="dialog"]';
+    const cands = CXP.qa('a, button, span, div, input[type=button]').filter((el) => {
+      if (!CXP.isVisible(el)) return false;
+      if (!re.test(CXP.text(el))) return false;
+      if (el.closest('.questionLi, .Zy_TItle, .answerList, .ans-videoquiz')) return false;
+      return !!el.closest(MODAL);
+    });
+    if (!cands.length) return false;
+    cands[cands.length - 1].click();
+    await CXP.sleep(500);
+    return true;
+  };
+})();
+
+
+/* ===================== src/shared/defaults.js ===================== */
+/* CX Helper · 默认配置（content script / popup / service worker 共用） */
+(function (root) {
+  const DEFAULT_CFG = {
+    enabled: true,
+
+    video: {
+      autoPlay: true,        // 自动播放 / 暂停续播
+      muted: true,           // 自动静音
+      speed: 1.5,            // 播放倍速
+      resumeOnPause: true,   // 被误暂停后自动恢复
+      quizAuto: true,        // 视频内弹窗题自动作答
+      guessOnMiss: false,    // 题库未命中时盲猜
+      skipIntroSec: 0        // 跳过片头秒数
+    },
+
+    nav: {
+      autoNext: true,        // 视频结束自动下一节
+      delayMs: 6000,         // 两次自动切换的最小间隔
+      maxPerHour: 60         // 每小时最多切换章节数
+    },
+
+    quiz: {
+      autoAnswer: true,          // 章节测验/作业自动答题
+      autoSubmit: true,          // 答完自动提交
+      submitDelayMs: 1200,       // 提交前等待
+      submitOnlyWhenSolved: true // 有未答题目时不自动提交
+    },
+
+    /* 考试页：默认只作答不提交，强制人工复核 */
+    exam: {
+      guard: true,        // 考试页拦截自动提交
+      autoAnswer: true    // 考试页是否也自动作答（关掉则只提示不动手）
+    },
+
+    collector: {
+      batchMaxPages: 60   // 批量采集一次最多遍历的回看页数
+    },
+
+    bank: {
+      preferNew: false    // 导入时答案冲突：true=用新答案覆盖，false=保留旧答案并记冲突
+    },
+
+    reader: {
+      autoScroll: false,   // 文档/PPT 任务点自动滚动
+      scrollStep: 12       // 每次滚动像素
+    },
+
+    /* AI 兜底：默认指向 DeepSeek，填 Key 即可用 */
+    ai: {
+      enabled: false,
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: '',
+      model: 'deepseek-chat',
+      batchSize: 6,        // 单次请求合并的题目数（省 token）
+      temperature: 0,
+      timeoutMs: 30000,
+      jsonMode: true       // 支持 response_format=json_object 的模型走 JSON 模式
+    },
+
+    /* 外部题库接口：TikuAdapter / 8060 一类适配器，POST 拿答案 */
+    tiku: {
+      enabled: false,
+      url: 'http://127.0.0.1:8060/adapter-service/search',
+      method: 'POST',
+      headers: '{"Content-Type":"application/json"}',
+      body: '{"question":"{{q}}","type":"{{type}}"}',
+      timeoutMs: 6000
+    },
+
+    fuzzyThreshold: 0.82,   // 题库模糊匹配阈值
+    panel: { visible: true }
+  };
+
+  /* OpenAI 兼容服务预设：选了就自动带出 baseUrl + model */
+  const PROVIDERS = {
+    deepseek: { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+    openai: { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    zhipu: { label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+    moonshot: { label: 'Kimi 月之暗面', baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+    qwen: { label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+    custom: { label: '自定义 / 中转', baseUrl: '', model: '' }
+  };
+
+  root.CX_DEFAULTS = DEFAULT_CFG;
+  root.CX_PROVIDERS = PROVIDERS;
+  if (root.CXP) {
+    root.CXP.DEFAULTS = DEFAULT_CFG;
+    root.CXP.PROVIDERS = PROVIDERS;
+  }
+})(typeof window !== 'undefined' ? window : self);
+
+
+/* ===================== src/content/core/config.js ===================== */
+/* CX Helper · 配置加载 / 深度合并 / 跨 frame 热同步 */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__cfgReady) return;
+  CXP.__cfgReady = true;
+
+  const DEFAULTS = window.CX_DEFAULTS || CXP.DEFAULTS;
+  if (!DEFAULTS) {
+    console.error('[CX Helper] 默认配置未加载，请检查 manifest 中 shared/defaults.js 是否排在最前');
+    return;
+  }
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+
+  const merge = (base, patch) => {
+    if (!patch || typeof patch !== 'object') return base;
+    Object.keys(patch).forEach((k) => {
+      const v = patch[k];
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        base[k] = merge(base[k] && typeof base[k] === 'object' ? base[k] : {}, v);
+      } else {
+        base[k] = v;
+      }
+    });
+    return base;
+  };
+
+  CXP.deepMerge = merge;
+  CXP.cfg = merge(clone(DEFAULTS), {});
+
+  CXP.loadCfg = async () => {
+    let saved = null;
+    try { saved = await CXP.store.get('cx_cfg'); } catch (_) {}
+    CXP.cfg = merge(clone(DEFAULTS), saved || {});
+    return CXP.cfg;
+  };
+
+  CXP.saveCfg = async () => {
+    try {
+      await CXP.store.set('cx_cfg', CXP.cfg);
+    } catch (_) {
+      CXP.log('保存配置失败', 'warn');
+    }
+  };
+
+  /* 配置在任意页面/弹窗改动后，其余 frame 立即生效 */
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !changes.cx_cfg) return;
+        CXP.cfg = merge(clone(DEFAULTS), changes.cx_cfg.newValue || {});
+        CXP.log('收到配置更新，已热重载');
+      });
+    }
+  } catch (_) {}
+})();
+
+
+/* ===================== src/content/core/bank.js ===================== */
+/* CX Helper · 题库：按课程分库 / 版本冲突检测 / 精确+模糊匹配 / 导入导出 / 待补清单 */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__bankReady) return;
+  CXP.__bankReady = true;
+
+  const KEY_BANK = 'cx_bank';
+  const KEY_PENDING = 'cx_pending';
+  const KEY_OFF = 'cx_bank_off';
+  const KEY_CONFLICT = 'cx_conflicts';
+
+  const keyOf = (it) => it._k || (it._k = CXP.norm(it.q));
+
+  /** 答案归一：字母类去掉分隔符与大写化，判断/文本去空白 */
+  const canon = (v) => String(v == null ? '' : v).toUpperCase().replace(/[\s,，、;；|｜]+/g, '');
+  const sameAnswer = (a, b) => canon(a) === canon(b);
+
+  const normalize = (it) => ({
+    q: String(it.q || it.question || it.title || '').trim(),
+    answer: String(it.answer == null ? '' : it.answer).trim(),
+    type: String(it.type || '').trim(),
+    course: String(it.course || '').trim(),
+    source: it.source || 'import',
+    t: it.t || Date.now()
+  });
+
+  const bank = (CXP.bank = {
+    items: [],
+    pending: [],
+    conflicts: [],
+    disabled: [],
+    ready: false,
+    stats: { hit: 0, miss: 0, ai: 0 },
+
+    async load() {
+      const saved = await CXP.store.get(KEY_BANK);
+      const pend = await CXP.store.get(KEY_PENDING);
+      const off = await CXP.store.get(KEY_OFF);
+      const conf = await CXP.store.get(KEY_CONFLICT);
+
+      const raw = saved && Array.isArray(saved.items) ? saved.items : [];
+      this.items = raw.map(normalize).filter((it) => it.q);
+      this.items.forEach(keyOf);
+      this.pending = Array.isArray(pend) ? pend : [];
+      this.conflicts = Array.isArray(conf) ? conf : [];
+      this.disabled = Array.isArray(off) ? off.filter(Boolean) : [];
+      this.ready = true;
+
+      CXP.log('题库就绪：' + this.items.length + ' 条 / ' + this.courses().length + ' 门课 · 冲突 ' + this.conflicts.length + ' · 待补 ' + this.pending.length);
+      return this.items.length;
+    },
+
+    async persist() {
+      await CXP.store.set(KEY_BANK, { version: 3, updated: Date.now(), items: this.items });
+    },
+
+    async persistPending() {
+      await CXP.store.set(KEY_PENDING, this.pending.slice(-500));
+    },
+
+    async persistDisabled() {
+      await CXP.store.set(KEY_OFF, this.disabled);
+    },
+
+    async persistConflicts() {
+      await CXP.store.set(KEY_CONFLICT, this.conflicts.slice(-300));
+    },
+
+    /* ---------------- 课程维度 ---------------- */
+    courses() {
+      const map = new Map();
+      this.items.forEach((it) => {
+        const name = it.course || '';
+        map.set(name, (map.get(name) || 0) + 1);
+      });
+      return Array.from(map.entries()).map(([name, count]) => ({
+        name: name,
+        label: name || '未分类',
+        count: count,
+        enabled: !(name && this.disabled.indexOf(name) >= 0)
+      })).sort((a, b) => b.count - a.count);
+    },
+
+    async setCourseEnabled(name, on) {
+      this.disabled = this.disabled.filter((n) => n !== name);
+      if (!on) this.disabled.push(name);
+      await this.persistDisabled();
+      CXP.log((on ? '启用' : '停用') + '课程题库：' + (name || '未分类'));
+    },
+
+    activeCount() {
+      let n = 0;
+      for (let i = 0; i < this.items.length; i++) {
+        const c = this.items[i].course;
+        if (c && this.disabled.indexOf(c) >= 0) continue;
+        n++;
+      }
+      return n;
+    },
+
+    async removeCourse(name) {
+      const before = this.items.length;
+      this.items = this.items.filter((it) => (it.course || '') !== name);
+      await this.persist();
+      this.disabled = this.disabled.filter((n) => n !== name);
+      await this.persistDisabled();
+      CXP.log('已删除课程题库「' + (name || '未分类') + '」' + (before - this.items.length) + ' 条');
+    },
+
+    /* ---------------- 匹配 ---------------- */
+    /**
+     * @param {string} question 题干
+     * @param {string} [preferCourse] 当前课程名：先在本课程里找，再全局兜底
+     */
+    find(question, preferCourse) {
+      const key = CXP.norm(question);
+      if (!key || !this.items.length) return null;
+
+      const offSet = this.disabled.length ? new Set(this.disabled) : null;
+      const pc = String(preferCourse || '').trim();
+      const threshold = Number(CXP.cfg.fuzzyThreshold) || 0.82;
+
+      const scan = (onlyCourse) => {
+        let best = null;
+        let bestScore = 0;
+
+        for (let i = 0; i < this.items.length; i++) {
+          const it = this.items[i];
+          if (offSet && it.course && offSet.has(it.course)) continue;
+          if (onlyCourse && it.course !== onlyCourse) continue;
+
+          const k = keyOf(it);
+          if (!k) continue;
+
+          if (k === key) return { answer: it.answer, type: it.type, score: 1, q: it.q, course: it.course };
+
+          if (Math.abs(k.length - key.length) > Math.max(10, Math.floor(key.length * 0.45))) continue;
+
+          const s = CXP.similar(key, k);
+          if (s > bestScore) { bestScore = s; best = it; }
+        }
+
+        if (best && bestScore >= threshold) {
+          return { answer: best.answer, type: best.type, score: bestScore, q: best.q, course: best.course };
+        }
+        return null;
+      };
+
+      const hit = (pc ? scan(pc) : null) || scan('');
+      if (hit) this.stats.hit++;
+      else this.stats.miss++;
+      return hit;
+    },
+
+    /* ---------------- 冲突 ---------------- */
+    async pushConflict(entry) {
+      const q = String(entry.q || '').trim();
+      if (!q) return;
+      const dup = this.conflicts.some((c) => CXP.norm(c.q) === CXP.norm(q) && canon(c.newAnswer) === canon(entry.newAnswer));
+      if (dup) return;
+      this.conflicts.push({
+        q: q,
+        course: entry.course || '',
+        oldAnswer: String(entry.oldAnswer == null ? '' : entry.oldAnswer),
+        newAnswer: String(entry.newAnswer == null ? '' : entry.newAnswer),
+        source: entry.source || '',
+        t: Date.now()
+      });
+      if (this.conflicts.length > 300) this.conflicts = this.conflicts.slice(-300);
+      await this.persistConflicts();
+      CXP.log('题库冲突：' + q.slice(0, 24) + '… 旧「' + entry.oldAnswer + '」新「' + entry.newAnswer + '」', 'warn');
+    },
+
+    async resolveConflict(index, useNew) {
+      const c = this.conflicts[index];
+      if (!c) return false;
+      if (useNew) {
+        const key = CXP.norm(c.q);
+        const item = this.items.find((it) => keyOf(it) === key);
+        if (item) {
+          item.answer = c.newAnswer;
+          await this.persist();
+        }
+      }
+      this.conflicts.splice(index, 1);
+      await this.persistConflicts();
+      return true;
+    },
+
+    async resolveAllConflicts(useNew) {
+      let n = 0;
+      if (useNew) {
+        const map = new Map();
+        this.conflicts.forEach((c) => map.set(CXP.norm(c.q), c.newAnswer));
+        this.items.forEach((it) => {
+          const v = map.get(keyOf(it));
+          if (v != null) it.answer = v;
+        });
+        await this.persist();
+        n = this.conflicts.length;
+      }
+      this.conflicts = [];
+      await this.persistConflicts();
+      CXP.log(useNew ? '已把 ' + n + ' 条冲突改用新答案' : '已丢弃全部冲突，保留旧答案');
+      return n;
+    },
+
+    exportConflicts() {
+      return JSON.stringify({ version: 1, updated: Date.now(), conflicts: this.conflicts }, null, 2);
+    },
+
+    /* ---------------- 写入 ---------------- */
+    /**
+     * @param {{force?:boolean, source?:string}} [opts] force=true 直接覆盖（采集器/人工），否则答案不一致只记冲突
+     * @returns {Promise<'added'|'updated'|'same'|'conflict'>}
+     */
+    async record(question, answer, type, course, opts) {
+      const key = CXP.norm(question);
+      if (!key) return 'same';
+      const exist = this.items.find((it) => keyOf(it) === key);
+
+      if (exist) {
+        if (type) exist.type = type;
+        if (course && !exist.course) exist.course = course;
+
+        if (sameAnswer(exist.answer, answer)) {
+          exist.answer = String(answer);
+          await this.persist();
+          return 'same';
+        }
+
+        if (opts && opts.force) {
+          exist.answer = String(answer);
+          await this.persist();
+          return 'updated';
+        }
+
+        await this.pushConflict({
+          q: exist.q,
+          course: exist.course || course || '',
+          oldAnswer: exist.answer,
+          newAnswer: answer,
+          source: (opts && opts.source) || 'auto'
+        });
+        return 'conflict';
+      }
+
+      const item = normalize({ q: question, answer: answer, type: type || '', course: course || '', source: (opts && opts.source) || 'auto' });
+      keyOf(item);
+      this.items.push(item);
+      await this.persist();
+      return 'added';
+    },
+
+    async markPending(question, options, type) {
+      const key = CXP.norm(question);
+      if (!key) return;
+      if (this.pending.some((p) => CXP.norm(p.q) === key)) return;
+      this.pending.push({ q: String(question).trim(), type: type || '', options: options || [], t: Date.now() });
+      await this.persistPending();
+    },
+
+    /* ---------------- 导入 / 导出 ---------------- */
+    parsePlain(text) {
+      const out = [];
+      let cur = null;
+      const flush = () => {
+        if (cur && cur.q && cur.answer) out.push({ q: cur.q.trim(), answer: cur.answer.trim(), type: cur.type || '' });
+        cur = null;
+      };
+      String(text).split(/\r?\n/).forEach((line) => {
+        const t = line.trim();
+        if (!t) return;
+        const qm = t.match(/^(?:题目|问题|题干|Q)\s*[:：]\s*(.+)$/i);
+        const am = t.match(/^(?:答案|正确答案|ANSWER|A)\s*[:：]\s*(.+)$/i);
+        const tm = t.match(/^(?:类型|题型|TYPE|T)\s*[:：]\s*(.+)$/i);
+        if (qm) { flush(); cur = { q: qm[1], answer: '', type: '' }; return; }
+        if (!cur) return;
+        if (am) { cur.answer = am[1]; return; }
+        if (tm) { cur.type = tm[1]; return; }
+        if (!cur.answer && /^[A-Ha-h][A-Ha-h\s、,，]*$/.test(t) && t.length <= 10) {
+          cur.answer = t.toUpperCase().replace(/[^A-H]/g, '');
+        }
+      });
+      flush();
+      return out;
+    },
+
+    /**
+     * @param {string} text JSON 或文本
+     * @param {{course?:string, preferNew?:boolean}} opts
+     */
+    async import(text, opts) {
+      const raw = String(text || '').trim();
+      if (!raw) return 0;
+
+      let items = [];
+      let course = (opts && opts.course) || '';
+
+      if (raw[0] === '[' || raw[0] === '{') {
+        let data;
+        try { data = JSON.parse(raw); } catch (_) { CXP.log('题库 JSON 解析失败', 'error'); return 0; }
+        if (!Array.isArray(data) && data.course) course = String(data.course);
+        const arr = Array.isArray(data) ? data : (data.items || []);
+        items = arr.map((it) => ({
+          q: it.q || it.question || it.title || '',
+          answer: it.answer == null ? '' : it.answer,
+          type: it.type || '',
+          course: it.course || course
+        })).filter((it) => it.q && String(it.answer) !== '');
+      } else {
+        items = bank.parsePlain(raw).map((it) => Object.assign({ course: course }, it));
+      }
+
+      const preferNew = !!(opts && opts.preferNew);
+      let added = 0;
+      let updated = 0;
+      let same = 0;
+      let conflicts = 0;
+      const newConflicts = [];
+
+      items.forEach((it) => {
+        const key = CXP.norm(it.q);
+        if (!key) return;
+        const exist = bank.items.find((x) => keyOf(x) === key);
+
+        if (exist) {
+          if (it.type) exist.type = it.type;
+          if (it.course) exist.course = it.course;
+
+          const newAnswer = String(it.answer).trim();
+          if (sameAnswer(exist.answer, newAnswer)) { same++; return; }
+          if (preferNew) { exist.answer = newAnswer; updated++; return; }
+
+          const dup = bank.conflicts.some((c) => CXP.norm(c.q) === key && canon(c.newAnswer) === canon(newAnswer));
+          if (!dup) {
+            newConflicts.push({
+              q: exist.q || it.q,
+              course: exist.course || it.course || '',
+              oldAnswer: exist.answer,
+              newAnswer: newAnswer,
+              source: 'import',
+              t: Date.now()
+            });
+          }
+          conflicts++;
+          return;
+        }
+
+        const item = normalize(it);
+        keyOf(item);
+        bank.items.push(item);
+        added++;
+      });
+
+      if (newConflicts.length) {
+        bank.conflicts = bank.conflicts.concat(newConflicts).slice(-300);
+        await bank.persistConflicts();
+      }
+      await bank.persist();
+
+      CXP.log('导入完成：新增 ' + added + ' · 覆盖 ' + updated + ' · 冲突 ' + conflicts + ' · 相同 ' + same +
+        '，课程「' + (course || '未分类') + '」，题库共 ' + bank.items.length + ' 条');
+
+      if (conflicts && !preferNew) {
+        CXP.log('有 ' + conflicts + ' 条答案与旧题库不一致，已保留旧答案并记入「题库冲突」，可在设置页一键改用新答案', 'warn');
+      }
+      return added + updated;
+    },
+
+    exportJson(course) {
+      const items = course === undefined
+        ? this.items
+        : this.items.filter((it) => (it.course || '') === course);
+      return JSON.stringify({
+        version: 3,
+        course: course === undefined ? undefined : (course || '未分类'),
+        updated: Date.now(),
+        items: items
+      }, null, 2);
+    },
+
+    exportPendingText() {
+      return this.pending.map((p, i) => `#${i + 1} [${p.type || '未知'}]\n题目：${p.q}\n选项：${(p.options || []).join(' / ') || '无'}\n答案：`).join('\n\n');
+    },
+
+    async clear() {
+      this.items = [];
+      this.pending = [];
+      this.conflicts = [];
+      this.disabled = [];
+      await this.persist();
+      await this.persistPending();
+      await this.persistDisabled();
+      await this.persistConflicts();
+      CXP.log('题库已清空');
+    }
+  });
+
+  CXP.bankKeys = { KEY_BANK, KEY_PENDING, KEY_OFF, KEY_CONFLICT };
+})();
+
+
+/* ===================== src/content/core/solver.js ===================== */
+/* CX Helper · 三通道答题调度：本地题库 → 外部题库接口 → AI 批量兜底 */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__solverReady) return;
+  CXP.__solverReady = true;
+
+  const cache = new Map();
+  const keyOf = (q) => CXP.norm(q).slice(0, 140);
+
+  const S = (CXP.solver = {
+    stats: { bank: 0, tiku: 0, ai: 0, miss: 0 }
+  });
+
+  S.resetStats = () => {
+    S.stats = { bank: 0, tiku: 0, ai: 0, miss: 0 };
+  };
+
+  S.sourceName = { bank: '本地题库', tiku: '外部题库', ai: 'AI' };
+
+  /**
+   * 单题求解：只走本地题库 + 外部题库，未命中返回 null（留给批量 AI）
+   * @param {{question:string, kind?:string, options?:string[]}} item
+   */
+  S.solveOne = async (item) => {
+    const question = item.question || '';
+    const key = keyOf(question);
+    if (!question || !key) return null;
+    if (cache.has(key)) return cache.get(key);
+
+    const hit = CXP.bank.find(question, item.course || '');
+    if (hit && hit.answer) {
+      S.stats.bank++;
+      const r = { answer: hit.answer, source: '本地题库', score: hit.score, course: hit.course };
+      cache.set(key, r);
+      return r;
+    }
+
+    if (CXP.cfg.tiku && CXP.cfg.tiku.enabled) {
+      const res = await CXP.send({ type: 'cx_tiku_query', payload: { question: question, type: item.kind || '' } });
+      if (res && res.answer) {
+        S.stats.tiku++;
+        CXP.log('外部题库命中：' + String(res.answer).slice(0, 24));
+        await CXP.bank.record(question, res.answer, item.kind || '', item.course || '');
+        const r = { answer: res.answer, source: '外部题库' };
+        cache.set(key, r);
+        return r;
+      }
+      if (res && res.error) CXP.log('外部题库查询失败：' + res.error, 'warn');
+    }
+
+    return null;
+  };
+
+  /**
+   * 单题完整链路：本地题库 → 外部题库 → AI（单题即时请求）
+   * 视频弹窗题这种一次只有一题的场景用这个。
+   */
+  S.solveSingle = async (item) => {
+    const r = await S.solveOne(item);
+    if (r) return r;
+    if (CXP.cfg.ai && CXP.cfg.ai.enabled) {
+      const arr = await S.askAi([item]);
+      if (arr[0]) return arr[0];
+    }
+    S.stats.miss++;
+    return null;
+  };
+
+  /**
+   * 批量求解：先逐题查本地/外部题库，剩下的合并成几次 AI 请求
+   * @param {Array<{idx:any, question:string, kind?:string, options?:string[]}>} list
+   * @returns {Promise<Map<any, {answer:string, source:string}>>}
+   */
+  S.solveMany = async (list) => {
+    const out = new Map();
+    const misses = [];
+    const course = CXP.courseName();
+
+    for (let i = 0; i < list.length; i++) {
+      const item = Object.assign({}, list[i], { course: list[i].course || course });
+      let r = null;
+      try { r = await S.solveOne(item); } catch (_) {}
+      if (r) out.set(item.idx, r);
+      else misses.push(item);
+    }
+
+    if (misses.length && CXP.cfg.ai && CXP.cfg.ai.enabled) {
+      CXP.log('未命中 ' + misses.length + ' 题，转 AI 批量作答');
+      const aiResults = await S.askAi(misses);
+      misses.forEach((item, i) => {
+        const r = aiResults[i];
+        if (r) out.set(item.idx, r);
+        else S.stats.miss++;
+      });
+    } else {
+      S.stats.miss += misses.length;
+    }
+
+    return out;
+  };
+
+  /** 分批请求 AI，返回与 items 等长的数组，未命中为 null */
+  S.askAi = async (items) => {
+    const size = Math.max(1, Math.min(10, Number(CXP.cfg.ai.batchSize) || 5));
+    const results = [];
+
+    for (let i = 0; i < items.length; i += size) {
+      const chunk = items.slice(i, i + size);
+      const payload = {
+        questions: chunk.map((c, j) => ({
+          i: j + 1,
+          question: c.question,
+          kind: c.kind || '',
+          options: c.options || []
+        }))
+      };
+
+      const res = await CXP.send({ type: 'cx_ai_answer', payload: payload });
+
+      if (!res || res.error) {
+        if (res && res.error) CXP.log('AI 请求失败：' + res.error, 'warn');
+        chunk.forEach(() => results.push(null));
+        continue;
+      }
+
+      const answers = res.answers || (res.answer ? [{ i: 1, answer: res.answer }] : []);
+      chunk.forEach((c, j) => {
+        const found = answers.find((a) => Number(a.i) === j + 1);
+        if (found && found.answer) {
+          S.stats.ai++;
+          CXP.bank.record(c.question, found.answer, c.kind || '', c.course || '');
+          results.push({ answer: found.answer, source: 'AI' });
+        } else {
+          results.push(null);
+        }
+      });
+
+      await CXP.sleep(150);
+    }
+
+    return results;
+  };
+
+  /** 面板用：一次问答的总结文本 */
+  S.summary = () => {
+    const s = S.stats;
+    return '本地 ' + s.bank + ' · 外部 ' + s.tiku + ' · AI ' + s.ai + ' · 未解 ' + s.miss;
+  };
+})();
+
+
+/* ===================== src/content/modules/video.js ===================== */
+/* CX Helper · 视频模块：接管 <video>、自动播放/静音/倍速/续播、弹窗题作答、结束切章 */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__videoReady) return;
+  CXP.__videoReady = true;
+
+  const VIDEO_SELECTORS = [
+    'video#video_html5_api',
+    'video.vjs-tech',
+    '#video video',
+    '.video-js video',
+    '.ans-video video',
+    'video'
+  ];
+
+  const PLAY_SELECTORS = [
+    '.vjs-big-play-button',
+    'button.vjs-play-control',
+    '.vjs-play-control',
+    '.ans-video-play',
+    '.playButton',
+    '#video .play-btn'
+  ];
+
+  const QUIZ_SELECTORS = [
+    '.ans-videoquiz',
+    '#ans-videoquiz',
+    '.videoquiz',
+    '#videoquiz',
+    '.ans-videoquiz-box'
+  ];
+
+  const V = (CXP.video = {
+    el: null,
+    busy: false,
+    doneKey: '',
+    lastReport: 0,
+    solved: 0,
+    missed: 0
+  });
+
+  /* ---------------- 元素发现 ---------------- */
+  const findVideo = () => {
+    for (let i = 0; i < VIDEO_SELECTORS.length; i++) {
+      const list = CXP.qa(VIDEO_SELECTORS[i]);
+      for (let j = 0; j < list.length; j++) {
+        const v = list[j];
+        if (!v) continue;
+        if (v.readyState > 0 || v.currentSrc || v.src) return v;
+      }
+      if (list.length) return list[0];
+    }
+    return null;
+  };
+
+  const RESULT_TEXT = /(回答正确|回答错误|你的答案|正确答案\s*[:：])/;
+
+  const quizKey = (box) => CXP.norm(CXP.text(box)).slice(0, 80);
+
+  const markSolved = (box) => {
+    box.__cxpKey = quizKey(box);
+    box.__cxpAt = Date.now();
+  };
+
+  const findQuizBox = () => {
+    for (let i = 0; i < QUIZ_SELECTORS.length; i++) {
+      const list = CXP.qa(QUIZ_SELECTORS[i]);
+      for (let j = 0; j < list.length; j++) {
+        const box = list[j];
+        if (!CXP.isVisible(box)) continue;
+
+        const hasInput = CXP.qa('input[type=radio],input[type=checkbox]', box).length > 0;
+        const hasOpts = CXP.qa('.ans-videoquiz-opt, .ans-videoquiz-opt-con li', box).length >= 2;
+        if (!hasInput && !hasOpts) continue;
+
+        // 已出结果的回显框不再作答
+        if (RESULT_TEXT.test(CXP.text(box))) continue;
+
+        // 同一道题刚答过（节点被复用的情况）跳过，换题则重新作答
+        if (box.__cxpKey === quizKey(box) && Date.now() - (box.__cxpAt || 0) < 25000) continue;
+
+        return box;
+      }
+    }
+    return null;
+  };
+
+  /* ---------------- 播放控制 ---------------- */
+  const play = async (v) => {
+    try {
+      const p = v.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+      if (!v.paused) return true;
+    } catch (_) {}
+
+    const btn = CXP.pickVisible(PLAY_SELECTORS);
+    if (btn) {
+      btn.click();
+      CXP.log('点击播放按钮');
+      return true;
+    }
+    try { v.click(); } catch (_) {}
+    return false;
+  };
+
+  const apply = (v) => {
+    const cfg = CXP.cfg.video;
+
+    if (cfg.muted && !v.muted) {
+      try { v.muted = true; } catch (_) {}
+    }
+
+    const rate = Number(cfg.speed) || 1;
+    if (Math.abs((v.playbackRate || 1) - rate) > 0.01) {
+      try { v.playbackRate = rate; } catch (_) {}
+    }
+
+    const skip = Number(cfg.skipIntroSec) || 0;
+    if (skip > 0 && v.currentTime > 0 && v.currentTime < skip - 1 && v.duration > skip + 5) {
+      try { v.currentTime = skip; } catch (_) {}
+    }
+  };
+
+  /* ---------------- 弹窗题 ---------------- */
+  const readQuizOptions = (box) => {
+    let nodes = CXP.qa('.ans-videoquiz-opt', box);
+    if (!nodes.length) {
+      nodes = CXP.qa('.ans-videoquiz-opt-con > li, ul > li', box).filter((el) => CXP.text(el));
+    }
+    return nodes.map((el, i) => {
+      const input = el.querySelector('input[type=radio],input[type=checkbox]');
+      const numEl = el.querySelector('.ans-videoquiz-opt-num, .num_option, i, em');
+      const numText = CXP.text(numEl);
+      const m = numText.match(/^([A-Ha-h])/);
+      const letter = (m ? m[1] : String.fromCharCode(65 + i)).toUpperCase();
+      return { el, input, letter, text: CXP.text(el) };
+    });
+  };
+
+  const clickOption = (opt) => {
+    try {
+      if (opt.input) {
+        if (!opt.input.checked) {
+          opt.input.click();
+          opt.input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } else {
+        opt.el.click();
+      }
+    } catch (_) {}
+  };
+
+  const submitQuiz = (box) => {
+    const byClass = CXP.pickVisible(
+      ['.ans-videoquiz-submit', '.ans-videoquiz-btn', '.ans-videoquiz-opt-submit', '.ans-videoquiz-btncon'],
+      box
+    );
+    if (byClass) { byClass.click(); return true; }
+
+    const byText = CXP.qa('button, a, div, span, input[type=button]', box).filter(
+      (el) => CXP.isVisible(el) && /^(确定|提交|确认|我知道了|继续学习)$/.test(CXP.text(el))
+    );
+    if (byText.length) { byText[0].click(); return true; }
+    return false;
+  };
+
+  const pickByAnswer = (opts, answer, type) => {
+    const raw = String(answer == null ? '' : answer).trim();
+    if (!raw) return [];
+
+    // 1) 纯选项字母
+    const compact = raw.toUpperCase().replace(/[\s,，、;；]+/g, '');
+    if (/^[A-H]{1,8}$/.test(compact)) {
+      return compact.split('').map((ch) => opts.find((o) => o.letter === ch)).filter(Boolean);
+    }
+
+    // 2) 判断题语义
+    const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE', 'Y', 'YES'];
+    const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE', 'N', 'NO'];
+    const up = raw.toUpperCase();
+    if (type === '判断' || JUDGE_TRUE.indexOf(up) >= 0 || JUDGE_FALSE.indexOf(up) >= 0) {
+      const wantTrue = JUDGE_TRUE.indexOf(up) >= 0 || /^(对|正确|是|√)$/.test(raw);
+      const pool = wantTrue ? JUDGE_TRUE : JUDGE_FALSE;
+      const hit = opts.find((o) => {
+        const t = o.text.toUpperCase();
+        return pool.some((w) => t.indexOf(w) >= 0);
+      });
+      if (hit) return [hit];
+      // 兜底：第一个选项为“对”，第二个为“错”
+      return opts.length ? [opts[wantTrue ? 0 : Math.min(1, opts.length - 1)]] : [];
+    }
+
+    // 3) 文本匹配
+    const target = CXP.norm(raw);
+    if (!target) return [];
+    const exact = opts.find((o) => CXP.norm(o.text) === target);
+    if (exact) return [exact];
+    const loose = opts.find((o) => {
+      const t = CXP.norm(o.text).replace(/^[a-h]/, '');
+      return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+    });
+    return loose ? [loose] : [];
+  };
+
+  const answerQuiz = async (box) => {
+    const titleEl = CXP.q('.ans-videoquiz-title, .ans-videoquiz-question, .videoquiz-title, h3, .title', box);
+    const question = CXP.text(titleEl) || CXP.text(box).slice(0, 200);
+    const opts = readQuizOptions(box);
+    const isMulti = CXP.qa('input[type=checkbox]', box).length > 0;
+    const type = isMulti ? '多选' : (/^[对错]|正确|错误/.test(opts.map((o) => o.text).join('')) && opts.length === 2 ? '判断' : '单选');
+
+    CXP.log('视频弹窗题(' + type + ')：' + question.slice(0, 46) + (question.length > 46 ? '…' : ''));
+
+    let answer = '';
+    const packed = { question: question, kind: type, options: opts.map((o) => o.letter + '. ' + o.text) };
+
+    const solved = await CXP.solver.solveSingle(packed);
+    if (solved && solved.answer) {
+      answer = solved.answer;
+      CXP.log(solved.source + ' 命中：' + answer + (solved.score ? '（' + Math.round(solved.score * 100) + '%）' : ''));
+    }
+
+    if (!answer && CXP.cfg.video.guessOnMiss && opts.length) {
+      const pick = opts[Math.floor(Math.random() * opts.length)];
+      answer = pick.letter;
+      V.missed++;
+      CXP.log('题库未命中，盲猜 ' + answer, 'warn');
+      await CXP.bank.markPending(question, opts.map((o) => o.letter + '. ' + o.text), type);
+    }
+
+    if (!answer) {
+      CXP.log('无可用答案，跳过并继续播放（题目已记入待补清单）', 'warn');
+      await CXP.bank.markPending(question, opts.map((o) => o.letter + '. ' + o.text), type);
+      markSolved(box);
+      const v0 = V.el;
+      if (v0 && v0.paused) play(v0);
+      return false;
+    }
+
+    const picked = pickByAnswer(opts, answer, type);
+    picked.forEach(clickOption);
+    await CXP.sleep(350);
+    submitQuiz(box);
+    markSolved(box);
+    V.solved++;
+    CXP.log('弹窗题已提交：' + (picked.map((o) => o.letter).join('') || answer));
+
+    await CXP.sleep(1200);
+    const v = V.el;
+    if (v && v.paused) play(v);
+    return true;
+  };
+
+  /* ---------------- 状态上报 / 完成切换 ---------------- */
+  const report = (v) => {
+    const now = Date.now();
+    if (now - V.lastReport < 900) return;
+    V.lastReport = now;
+    const payload = {
+      time: v.currentTime || 0,
+      dur: v.duration || 0,
+      rate: v.playbackRate || 1,
+      paused: !!v.paused,
+      muted: !!v.muted
+    };
+    CXP.status.video = payload;
+    CXP.toTop({ type: 'status', key: 'video', value: payload });
+  };
+
+  const onEnd = (v) => {
+    const key = (v.currentSrc || v.src || '') + '|' + Math.round(v.duration || 0);
+    if (V.doneKey === key) return;
+    V.doneKey = key;
+    CXP.log('视频播放完成（' + CXP.fmt(v.duration) + '），触发下一节');
+    if (window.top === window) {
+      if (CXP.nav) CXP.nav.goNext('video-ended');
+    } else {
+      CXP.toTop({ type: 'cmd', cmd: 'next', reason: 'video-ended' });
+    }
+  };
+
+  const bind = (v) => {
+    if (v.__cxpBound) return;
+    v.__cxpBound = true;
+
+    v.addEventListener('ratechange', () => {
+      const rate = Number(CXP.cfg.video.speed) || 1;
+      if (Math.abs(v.playbackRate - rate) > 0.01) {
+        try { v.playbackRate = rate; } catch (_) {}
+      }
+    });
+
+    v.addEventListener('ended', () => onEnd(v));
+
+    v.addEventListener('pause', () => {
+      if (!CXP.cfg.enabled) return;
+      if (!CXP.cfg.video.autoPlay || !CXP.cfg.video.resumeOnPause) return;
+      setTimeout(() => {
+        if (!v.paused || v.ended) return;
+        if (findQuizBox()) return;
+        play(v);
+      }, 900);
+    });
+
+    v.addEventListener('timeupdate', () => report(v));
+    CXP.log('已接管 <video> 元素');
+  };
+
+  /* ---------------- 主循环 ---------------- */
+  V.tick = async () => {
+    if (!CXP.cfg || !CXP.cfg.enabled) return;
+    if (V.busy) return;
+    V.busy = true;
+
+    try {
+      const v = findVideo();
+      if (!v) return;
+
+      if (v !== V.el) { V.el = v; bind(v); }
+      apply(v);
+
+      if (CXP.cfg.video.quizAuto) {
+        const box = findQuizBox();
+        if (box) { await answerQuiz(box); return; }
+      }
+
+      if (v.paused && !v.ended && CXP.cfg.video.autoPlay) { await play(v); return; }
+
+      report(v);
+
+      if (v.duration > 0 && (v.ended || v.currentTime >= v.duration - 0.6)) onEnd(v);
+    } finally {
+      V.busy = false;
+    }
+  };
+})();
+
+
+/* ===================== src/content/modules/quiz.js ===================== */
+/* CX Helper · 测验/作业模块：两遍求解（题库+外部接口 → AI 批量）→ 自动勾选/填空 → 提交 */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__quizReady) return;
+  CXP.__quizReady = true;
+
+  const Q = (CXP.quiz = { running: false, done: false, total: 0, answered: 0, exam: false });
+
+  /** 考试页判定：URL 特征 + 页面特征（“交卷”按钮是作业页没有的） */
+  const isExamPage = () => {
+    if (/\/exam\/test|\/mooc2\/exam|\/exam-ans\/exam|\/exam\/start/i.test(location.href)) return true;
+    if (CXP.pickVisible(['#examTitle', '.examTitle', '.exam-timer', '#examTime', '.examPaper', '.exam-paper', '#examPaper'])) return true;
+    const txt = CXP.text(document.body).slice(0, 800);
+    return /交卷/.test(txt) && !!CXP.q('.questionLi, .TiMu');
+  };
+
+  const Q_SELECTORS = [
+    '.questionLi',
+    '.TiMu',
+    '#questionList .questionLi',
+    '.question-list .questionLi',
+    '.mark_item'
+  ];
+
+  const findQuestions = () => {
+    for (let i = 0; i < Q_SELECTORS.length; i++) {
+      const list = CXP.qa(Q_SELECTORS[i]);
+      if (list.length) return list;
+    }
+    return [];
+  };
+
+  const readTitle = (li) => {
+    const el = CXP.q('.Zy_TItle, .mark_name, .timu, h3', li);
+    return CXP.text(el) || CXP.text(li).slice(0, 300);
+  };
+
+  const readType = (li, rawTitle) => {
+    const t = rawTitle || '';
+    if (/多选|不定项/.test(t)) return '多选';
+    if (/判断/.test(t)) return '判断';
+    if (/填空/.test(t)) return '填空';
+    if (/简答|论述|名词解释|分析题/.test(t)) return '简答';
+    if (/单选/.test(t)) return '单选';
+
+    if (CXP.qa('input[type=checkbox]', li).length) return '多选';
+    const radios = CXP.qa('input[type=radio]', li);
+    if (radios.length) {
+      const txt = CXP.text(li);
+      if (radios.length === 2 && /对|错|正确|错误/.test(txt)) return '判断';
+      return '单选';
+    }
+    if (CXP.qa('input[type=text], textarea', li).length) return '填空';
+    return '未知';
+  };
+
+  const readOptions = (li) => {
+    const inputs = CXP.qa('input[type=radio], input[type=checkbox]', li).filter((i) => !i.disabled);
+    return inputs.map((input, i) => {
+      const holder = input.closest('li') || input.closest('label') || input.parentElement;
+      const marked = holder ? CXP.text(holder) : '';
+      const m = marked.match(/^([A-Ha-h])[、.．:：]/);
+      const letter = (m ? m[1] : String.fromCharCode(65 + i)).toUpperCase();
+      return { input, el: holder || input, letter, text: marked };
+    });
+  };
+
+  const selectOption = (opt) => {
+    try {
+      if (opt.input.checked) return true;
+      opt.input.click();
+      if (!opt.input.checked) {
+        opt.input.checked = true;
+        opt.input.dispatchEvent(new Event('input', { bubbles: true }));
+        opt.input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const fillBlanks = (li, answer) => {
+    const blanks = CXP.qa('input[type=text], input:not([type]), textarea', li)
+      .filter((el) => !el.disabled && el.type !== 'hidden' && CXP.isVisible(el));
+    if (!blanks.length) return false;
+
+    const parts = String(answer).split(/[|｜;；\n]+/).map((s) => s.trim()).filter(Boolean);
+    blanks.forEach((el, i) => {
+      const val = parts[i] != null ? parts[i] : parts[0] || '';
+      el.focus();
+      el.value = val;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.blur();
+    });
+    return true;
+  };
+
+  const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE'];
+  const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE'];
+
+  const mapAnswer = (opts, answer, type) => {
+    const raw = String(answer == null ? '' : answer).trim();
+    if (!raw) return [];
+
+    const compact = raw.toUpperCase().replace(/[\s,，、;；]+/g, '');
+    if (/^[A-H]{1,8}$/.test(compact)) {
+      return compact.split('').map((ch) => opts.find((o) => o.letter === ch)).filter(Boolean);
+    }
+
+    const up = raw.toUpperCase();
+    if (type === '判断' || JUDGE_TRUE.indexOf(up) >= 0 || JUDGE_FALSE.indexOf(up) >= 0) {
+      const wantTrue = JUDGE_TRUE.indexOf(up) >= 0;
+      const pool = wantTrue ? JUDGE_TRUE : JUDGE_FALSE;
+      const hit = opts.find((o) => {
+        const t = o.text.toUpperCase();
+        return pool.some((w) => t.indexOf(w) >= 0);
+      });
+      if (hit) return [hit];
+      return opts.length ? [opts[wantTrue ? 0 : Math.min(1, opts.length - 1)]] : [];
+    }
+
+    const target = CXP.norm(raw);
+    if (!target) return [];
+    const exact = opts.find((o) => CXP.norm(o.text) === target);
+    if (exact) return [exact];
+    const loose = opts.find((o) => {
+      const t = CXP.norm(o.text).replace(/^[a-h]/, '');
+      return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+    });
+    return loose ? [loose] : [];
+  };
+
+  /** 解析单题，供批量求解与二次应用共用 */
+  Q.parse = (li) => {
+    const rawTitle = readTitle(li);
+    const title = CXP.cleanTitle(rawTitle);
+    const type = readType(li, rawTitle);
+    const opts = readOptions(li);
+    return {
+      li,
+      title,
+      type,
+      opts,
+      optTexts: opts.map((o) => o.letter + '. ' + o.text),
+      hasBlank: CXP.qa('input[type=text], textarea', li).length > 0
+    };
+  };
+
+  /** 把答案写进页面 */
+  Q.apply = (p, answer) => {
+    if (!p || !answer) return false;
+    if (p.type === '填空' || (!p.opts.length && p.hasBlank)) return fillBlanks(p.li, answer);
+    const picked = mapAnswer(p.opts, answer, p.type);
+    if (!picked.length) return false;
+    picked.forEach(selectOption);
+    return true;
+  };
+
+  Q.submit = async () => {
+    const bySel = CXP.pickVisible([
+      '#tempsave',
+      '.completeBtn',
+      '.Btn_blue',
+      'a[onclick*="saveWork"]',
+      'input[value*="提交"]',
+      'button[type=submit]'
+    ]);
+    let btn = bySel;
+    if (!btn) {
+      const byText = CXP.qa('a, button, input[type=button], div').filter(
+        (el) => CXP.isVisible(el) && /^(提交|提交作业|保存并提交|交卷|确认提交)$/.test(CXP.text(el))
+      );
+      btn = byText[0] || null;
+    }
+    if (!btn) { CXP.log('未找到提交按钮，可能需手动提交', 'warn'); return false; }
+
+    btn.click();
+    await CXP.sleep(1000);
+    await CXP.clickConfirm();
+    CXP.log('已点击提交并处理确认弹窗');
+    return true;
+  };
+
+  Q.tick = async () => {
+    if (!CXP.cfg || !CXP.cfg.enabled) return;
+    if (!CXP.cfg.quiz.autoAnswer) return;
+    if (Q.done || Q.running) return;
+
+    const list = findQuestions();
+    if (!list.length) return;
+    if (!CXP.cooldown('quiz-start', 6000)) return;
+
+    Q.running = true;
+    Q.total = list.length;
+    Q.answered = 0;
+
+    const exam = isExamPage();
+    Q.exam = exam;
+
+    if (exam && !CXP.cfg.exam.autoAnswer) {
+      CXP.log('考试页：按设置为只提示不作答，共 ' + Q.total + ' 题', 'warn');
+      Q.running = false;
+      Q.done = true;
+      return;
+    }
+
+    CXP.log((exam ? '检测到【考试】页面' : '检测到测验页面') + '，共 ' + Q.total + ' 题，开始两遍求解');
+
+    try {
+      const parsed = list.map(Q.parse).filter((p) => p.title);
+
+      const items = parsed.map((p, i) => ({
+        idx: i,
+        question: p.title,
+        kind: p.type,
+        options: p.optTexts
+      }));
+
+      const answers = await CXP.solver.solveMany(items);
+      const pending = [];
+
+      for (let i = 0; i < parsed.length; i++) {
+        const p = parsed[i];
+        const a = answers.get(i);
+
+        if (!a || !a.answer) {
+          CXP.log('[跳过] 三通道均未解出：' + p.title.slice(0, 30), 'warn');
+          pending.push({ i: i + 1, title: p.title.slice(0, 60) });
+          await CXP.bank.markPending(p.title, p.optTexts, p.type);
+          continue;
+        }
+
+        if (p.type === '简答') {
+          CXP.log('[简答] 已获取参考文本，需人工确认：' + p.title.slice(0, 24), 'warn');
+          pending.push({ i: i + 1, title: p.title.slice(0, 60) });
+          continue;
+        }
+
+        let ok = false;
+        try { ok = Q.apply(p, a.answer); } catch (_) {}
+
+        if (ok) {
+          Q.answered++;
+          CXP.log('[' + a.source + '] ' + p.title.slice(0, 24) + '… → ' + a.answer);
+        } else {
+          CXP.log('[未写入] 答案与选项不匹配：' + a.answer, 'warn');
+          pending.push({ i: i + 1, title: p.title.slice(0, 60) });
+        }
+        await CXP.sleep(160);
+      }
+
+      CXP.log('作答结束：' + Q.answered + '/' + Q.total + ' · ' + CXP.solver.summary());
+
+      if (exam) {
+        CXP.toTop({
+          type: 'status',
+          key: 'exam',
+          value: { total: Q.total, answered: Q.answered, pending: pending.slice(0, 40) }
+        });
+      }
+
+      if (exam && CXP.cfg.exam.guard) {
+        CXP.log('考试守卫生效：已拦截自动提交，请核对下方清单后手动交卷', 'warn');
+      } else if (CXP.cfg.quiz.autoSubmit) {
+        if (CXP.cfg.quiz.submitOnlyWhenSolved && Q.answered < Q.total) {
+          CXP.log('尚有未作答题目，按设置保留手动提交', 'warn');
+        } else {
+          await CXP.sleep(Number(CXP.cfg.quiz.submitDelayMs) || 1200);
+          await Q.submit();
+        }
+      }
+    } finally {
+      Q.running = false;
+      Q.done = true;
+    }
+  };
+
+  /** 复核清单点一下，滚到对应题目并高亮 */
+  Q.scrollTo = (idx) => {
+    const list = findQuestions();
+    const li = list[Number(idx) - 1] || list[Number(idx)];
+    if (!li) return false;
+    try { li.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+    catch (_) { try { li.scrollIntoView(); } catch (_) {} }
+    try {
+      li.style.transition = 'outline-color .2s';
+      li.style.outline = '2px solid #ff6b6b';
+      li.style.outlineOffset = '4px';
+      setTimeout(() => { li.style.outline = ''; li.style.outlineOffset = ''; }, 2200);
+    } catch (_) {}
+    return true;
+  };
+
+  /** 把整批题号（1 基）一次性标黄，肉眼扫一遍哪里还空着 */
+  Q.markAll = (indices) => {
+    const list = findQuestions();
+    const set = new Set((indices || []).map((n) => Number(n)));
+    let n = 0;
+    list.forEach((li, i) => {
+      if (!set.has(i + 1)) return;
+      try {
+        li.style.outline = '2px dashed #ff9f43';
+        li.style.outlineOffset = '4px';
+        li.style.background = 'rgba(255, 159, 67, 0.06)';
+        n++;
+      } catch (_) {}
+      if (!li.dataset.cxpMarked) li.dataset.cxpMarked = '1';
+    });
+    return n;
+  };
+
+  Q.clearMarks = () => {
+    let n = 0;
+    findQuestions().forEach((li) => {
+      try {
+        li.style.outline = '';
+        li.style.outlineOffset = '';
+        li.style.background = '';
+        delete li.dataset.cxpMarked;
+        n++;
+      } catch (_) {}
+    });
+    return n;
+  };
+
+  Q.isExam = isExamPage;
+
+  /** 面板手动触发 */
+  Q.runNow = () => {
+    Q.done = false;
+    Q.running = false;
+    Q.tick();
+  };
+})();
+
+
+/* ===================== src/content/modules/collector.js ===================== */
+/* CX Helper · 答案采集：单页采集 + 整门课批量遍历 + 未批改页面待办 */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__collectorReady) return;
+  CXP.__collectorReady = true;
+
+  const C = (CXP.collector = { last: 0, lastCount: 0 });
+
+  const LIST_SELECTORS = '.questionLi, .TiMu, .mark_item, .queDetail, .subject_describe';
+
+  const ANSWER_RE = /正确答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}|对|错|正确|错误|√|×|true|false)/g;
+
+  const MY_ANSWER_RE = /我的答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}|对|错|正确|错误|√|×)/;
+
+  const KEY_BATCH = 'cx_batch';
+  const KEY_TODO = 'cx_todo';
+
+  const normalizeAnswer = (raw) => {
+    const v = String(raw || '').trim();
+    if (!v) return '';
+    const letters = v.toUpperCase().replace(/[\s,，、;；]+/g, '');
+    if (/^[A-H]{1,8}$/.test(letters)) return letters;
+    if (/(正确|对|√|TRUE)/i.test(v)) return '对';
+    if (/(错误|错|×|FALSE)/i.test(v)) return '错';
+    return v;
+  };
+
+  const inferType = (rawTitle) => {
+    if (/多选|不定项/.test(rawTitle)) return '多选';
+    if (/判断/.test(rawTitle)) return '判断';
+    if (/填空/.test(rawTitle)) return '填空';
+    if (/简答|论述/.test(rawTitle)) return '简答';
+    return '单选';
+  };
+
+  /** 页面唯一键：优先 workId/examId/chapterId，否则 path+search */
+  const pageKey = (url) => {
+    try {
+      const u = new URL(url);
+      const keys = ['workId', 'jobid', 'examId', 'chapterId'];
+      for (let i = 0; i < keys.length; i++) {
+        const v = u.searchParams.get(keys[i]);
+        if (v) return keys[i] + ':' + v;
+      }
+      return u.pathname + u.search;
+    } catch (_) {
+      return String(url || '');
+    }
+  };
+
+  /* ---------------- 待办（未批改页面） ---------------- */
+  const todo = (C.todo = {
+    list: [],
+
+    async load() {
+      const s = await CXP.store.get(KEY_TODO);
+      this.list = Array.isArray(s) ? s : [];
+      return this.list;
+    },
+
+    async save() {
+      await CXP.store.set(KEY_TODO, this.list.slice(-300));
+    },
+
+    async add(url, info) {
+      const key = pageKey(url);
+      if (!key) return false;
+      const exist = this.list.find((t) => t.key === key);
+      if (exist) {
+        exist.tries = (exist.tries || 0) + 1;
+        await this.save();
+        return false;
+      }
+      this.list.push({
+        key: key,
+        url: url,
+        title: String((info && info.title) || '').slice(0, 120),
+        course: String((info && info.course) || '').slice(0, 60),
+        t: Date.now(),
+        tries: 1
+      });
+      await this.save();
+      CXP.log('未批改页面已记入待办：' + ((info && info.title) || url).slice(0, 40), 'warn');
+      return true;
+    },
+
+    async remove(url) {
+      const key = pageKey(url);
+      const before = this.list.length;
+      this.list = this.list.filter((t) => t.key !== key);
+      if (this.list.length !== before) await this.save();
+      return before - this.list.length;
+    },
+
+    async clear() {
+      this.list = [];
+      await this.save();
+      CXP.log('待办已清空');
+    }
+  });
+
+  /* ---------------- 单页抽取 ---------------- */
+  C.extract = () => {
+    const nodes = CXP.qa(LIST_SELECTORS);
+    const out = [];
+    const seen = new Set();
+
+    nodes.forEach((li) => {
+      const titleEl = CXP.q('.Zy_TItle, .mark_name, .timu, h3', li);
+      const raw = CXP.text(titleEl) || CXP.text(li).slice(0, 300);
+      const title = CXP.cleanTitle(raw);
+      if (!title || title.length < 4) return;
+
+      const body = CXP.text(li);
+
+      ANSWER_RE.lastIndex = 0;
+      const m = ANSWER_RE.exec(body);
+      if (!m) return;
+
+      const answer = normalizeAnswer(m[1]);
+      if (!answer) return;
+
+      const key = CXP.norm(title);
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      const my = body.match(MY_ANSWER_RE);
+
+      out.push({
+        q: title,
+        answer: answer,
+        type: inferType(raw),
+        mine: my ? normalizeAnswer(my[1]) : ''
+      });
+    });
+
+    return out;
+  };
+
+  const looksLikeWorkPage = () => /workId|doHomeWork|dowork|doWork|exam|jobid/i.test(location.href);
+
+  /**
+   * 采集并入库
+   * @param {{silent?:boolean}} [opts] silent=true 时不打「没有答案」的告警（批量模式自己汇总）
+   * @returns {Promise<number>} 入库条数
+   */
+  C.run = async (opts) => {
+    const silent = !!(opts && opts.silent);
+    const items = C.extract();
+
+    if (!items.length) {
+      if (looksLikeWorkPage()) {
+        await todo.add(location.href, { title: document.title, course: CXP.courseName() });
+      } else if (!silent) {
+        CXP.log('本页不是作业/测验页，也没有「正确答案」可采', 'warn');
+      }
+      if (!silent) CXP.log('本页未识别到「正确答案」，跳过（未批改页面已记入待办）', 'warn');
+      return 0;
+    }
+
+    const course = CXP.courseName();
+    let changed = 0;
+    let conflicted = 0;
+
+    for (let i = 0; i < items.length; i++) {
+      const r = await CXP.bank.record(items[i].q, items[i].answer, items[i].type, course, { force: true, source: 'collect' });
+      if (r === 'conflict') conflicted++;
+      changed++;
+    }
+
+    await todo.remove(location.href);
+
+    C.last = Date.now();
+    C.lastCount = items.length;
+
+    const wrong = items.filter((it) => it.mine && it.mine !== it.answer).length;
+    CXP.log('采集完成：入库 ' + changed + ' 条' + (course ? '（课程：' + course + '）' : '') +
+      '，题库共 ' + CXP.bank.items.length + ' 条 · 待办 ' + todo.list.length);
+    if (wrong) CXP.log('其中 ' + wrong + ' 题你原来答错，已按正确答案覆盖', 'warn');
+    if (conflicted) CXP.log('有 ' + conflicted + ' 条与题库旧答案不一致（已按正确答案强制覆盖）', 'warn');
+    return changed;
+  };
+
+  /* ---------------- 批量遍历 ---------------- */
+  const batch = (C.batch = {
+    KEY: KEY_BATCH,
+
+    async state() {
+      const s = await CXP.store.get(KEY_BATCH);
+      return s && Array.isArray(s.urls) && s.urls.length ? s : null;
+    },
+
+    async save(s) {
+      await CXP.store.set(KEY_BATCH, s);
+    },
+
+    async clear() {
+      await CXP.store.set(KEY_BATCH, null);
+    },
+
+    /** 列表页上收集回看/作业/考试链接 */
+    listTargets() {
+      const sel = 'a[href*="doHomeWork"], a[href*="workId="], a[href*="doWork"], a[href*="exam/test"], a[href*="studentExam"], a[href*="exam-ans"]';
+      const seen = new Set();
+      const out = [];
+
+      CXP.qa(sel).forEach((a) => {
+        const href = a.href || '';
+        if (!/^https?:/.test(href)) return;
+        if (!/chaoxing\.com|\.edu\.cn/.test(href)) return;
+        if (seen.has(href)) return;
+        seen.add(href);
+        out.push(href);
+      });
+
+      return out.slice(0, Number(CXP.cfg.collector.batchMaxPages) || 60);
+    },
+
+    samePage(url) {
+      try {
+        const a = new URL(location.href);
+        const b = new URL(url);
+        const keys = ['workId', 'jobid', 'examId', 'chapterId'];
+        for (let i = 0; i < keys.length; i++) {
+          const va = a.searchParams.get(keys[i]);
+          const vb = b.searchParams.get(keys[i]);
+          if (va && vb) return va === vb;
+        }
+        return a.pathname === b.pathname;
+      } catch (_) {
+        return false;
+      }
+    },
+
+    async start() {
+      const urls = this.listTargets();
+      if (!urls.length) {
+        CXP.log('本页没有可采集的作业/测验链接，请先在「作业 / 考试列表」页点批量采集', 'warn');
+        return 0;
+      }
+
+      await todo.load();
+      await this.save({
+        urls: urls,
+        i: 0,
+        added: 0,
+        empty: 0,
+        listUrl: location.href,
+        startedAt: Date.now()
+      });
+
+      CXP.log('批量采集启动：' + urls.length + ' 个页面，进入第 1 个');
+      CXP.toTop({ type: 'status', key: 'batch', value: { total: urls.length, i: 0, added: 0, todo: todo.list.length } });
+
+      await CXP.sleep(500);
+      location.href = urls[0];
+      return urls.length;
+    },
+
+    /** 用待办列表重建队列，重跑那些没批改的页面 */
+    async retryTodo() {
+      await todo.load();
+      if (!todo.list.length) {
+        CXP.log('待办里没有页面', 'warn');
+        return 0;
+      }
+      const urls = todo.list.map((t) => t.url).slice(0, Number(CXP.cfg.collector.batchMaxPages) || 60);
+      await this.save({
+        urls: urls,
+        i: 0,
+        added: 0,
+        empty: 0,
+        listUrl: location.href,
+        fromTodo: true,
+        startedAt: Date.now()
+      });
+      CXP.log('重跑待办：' + urls.length + ' 页（成功采到的会自动移出待办）');
+      CXP.toTop({ type: 'status', key: 'batch', value: { total: urls.length, i: 0, added: 0, todo: todo.list.length } });
+      await CXP.sleep(400);
+      location.href = urls[0];
+      return urls.length;
+    },
+
+    /** 每次页面加载后调用：命中队列就采集并跳下一个 */
+    async resume() {
+      if (window.top !== window) return;
+
+      const st = await this.state();
+      if (!st) return;
+
+      await todo.load();
+
+      if (st.i >= st.urls.length) { await this.finish(st); return; }
+
+      const target = st.urls[st.i];
+      if (!this.samePage(target)) {
+        if (CXP.cooldown('batch-idle', 60000)) {
+          CXP.log('批量采集待续：当前页不在队列里，回到列表页重开或手动打开下一个回看页', 'warn');
+        }
+        return;
+      }
+
+      CXP.log('批量采集 ' + (st.i + 1) + '/' + st.urls.length + '：解析本页答案');
+      CXP.toTop({ type: 'status', key: 'batch', value: { total: st.urls.length, i: st.i, added: st.added, todo: todo.list.length } });
+
+      await CXP.sleep(1800);
+      await CXP.waitFor(() => CXP.q('.questionLi, .TiMu'), { timeout: 8000 });
+
+      let n = 0;
+      try { n = await C.run({ silent: true }); } catch (e) { CXP.log('本页采集异常：' + (e && e.message), 'error'); }
+
+      st.i += 1;
+      st.added += n || 0;
+      if (!n) st.empty += 1;
+      await this.save(st);
+
+      CXP.toTop({ type: 'status', key: 'batch', value: { total: st.urls.length, i: st.i, added: st.added, todo: todo.list.length } });
+
+      if (st.i < st.urls.length) {
+        await CXP.sleep(700);
+        location.href = st.urls[st.i];
+      } else {
+        await this.finish(st);
+      }
+    },
+
+    async finish(st) {
+      await this.clear();
+      await todo.load();
+      CXP.log('批量采集完成：' + st.urls.length + ' 页，入库 ' + st.added + ' 题，未批改 ' + st.empty + ' 页（已进待办 ' + todo.list.length + ' 个）');
+      CXP.toTop({ type: 'status', key: 'batch', value: null });
+
+      if (st.fromTodo) {
+        CXP.log('待办重跑结束，剩余待办 ' + todo.list.length + ' 个', 'info');
+        return;
+      }
+      if (st.listUrl && location.href !== st.listUrl) {
+        await CXP.sleep(700);
+        location.href = st.listUrl;
+      }
+    },
+
+    async stop() {
+      await this.clear();
+      CXP.log('批量采集已停止（已入库的题目与待办都保留）', 'warn');
+      CXP.toTop({ type: 'status', key: 'batch', value: null });
+    }
+  });
+})();
+
+
+/* ===================== src/content/modules/nav.js ===================== */
+/* CX Helper · 章节导航：定位“下一节”入口并安全点击（带冷却与生效校验） */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__navReady) return;
+  CXP.__navReady = true;
+
+  const N = (CXP.nav = { count: 0, lastReason: '' });
+
+  const NEXT_SELECTORS = [
+    '#prevNextFocusNext',
+    '.prev_next a.next',
+    '.prev_next .next',
+    'a.nextChapter',
+    '.nextChapter',
+    '#nextChapter',
+    '.studyPrevNext .next',
+    '.orientationright .next'
+  ];
+
+  const textTargets = () => CXP.qa('a, button, div, span, li, input[type=button]')
+    .filter((el) => CXP.isVisible(el) && el.children.length <= 2);
+
+  const NEXT_TEXT = /^(下一节|下一章|下一个|下一讲|下一课|下一关|下一单元|下一任务点|下一节内容)$/;
+
+  N.findNext = () => {
+    for (let i = 0; i < NEXT_SELECTORS.length; i++) {
+      const list = CXP.qa(NEXT_SELECTORS[i]);
+      for (let j = 0; j < list.length; j++) {
+        if (CXP.isVisible(list[j])) return list[j];
+      }
+    }
+    const byText = textTargets().filter((el) => NEXT_TEXT.test(CXP.text(el)));
+    if (byText.length) return byText[0];
+    return N.nextFromCatalog();
+  };
+
+  /** 目录兜底：当前激活节点的下一个可点节点 */
+  N.nextFromCatalog = () => {
+    const active = CXP.q('.posCatalog_select .posCatalog_active') || CXP.q('.posCatalog_active') || CXP.q('.catalog_points_blue');
+    if (!active) return null;
+    const item = active.closest('.posCatalog_select') || active.closest('li') || active;
+    let sib = item.nextElementSibling;
+    while (sib && !CXP.isVisible(sib)) sib = sib.nextElementSibling;
+    if (!sib) return null;
+    return sib.querySelector('a') || sib;
+  };
+
+  N.goNext = async (reason) => {
+    if (!CXP.cfg || !CXP.cfg.enabled || !CXP.cfg.nav.autoNext) return false;
+
+    const gap = Math.max(8000, Number(CXP.cfg.nav.delayMs) || 6000);
+    if (!CXP.cooldown('nav-next', gap)) {
+      CXP.log('自动下一节冷却中（' + Math.round(gap / 1000) + 's）');
+      return false;
+    }
+    if (N.count >= (Number(CXP.cfg.nav.maxPerHour) || 60)) {
+      CXP.log('已达单页自动切换上限，停止自动跳转', 'warn');
+      return false;
+    }
+
+    const el = N.findNext();
+    if (!el) {
+      CXP.log('未找到“下一节”入口，请检查页面是否在章节列表内', 'warn');
+      return false;
+    }
+
+    const beforeHref = location.href;
+    const activeBefore = CXP.text(CXP.q('.posCatalog_active') || document.body).slice(0, 60);
+
+    CXP.log('自动切换下一节（' + (reason || '触发') + '）');
+    try { el.scrollIntoView({ block: 'center' }); } catch (_) {}
+    el.click();
+    N.count++;
+    N.lastReason = reason || '';
+
+    await CXP.sleep(3000);
+
+    const changed = location.href !== beforeHref ||
+      CXP.text(CXP.q('.posCatalog_active') || document.body).slice(0, 60) !== activeBefore;
+
+    if (!changed) {
+      CXP.log('点击后页面未变化：可能位于 iframe、章节已锁定或需手动确认', 'warn');
+    }
+    return changed;
+  };
+})();
+
+
+/* ===================== src/content/modules/reader.js ===================== */
+/* CX Helper · 阅读类任务点：文档/PPT/PDF 阅读器缓慢自动滚动（默认关闭） */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__readerReady) return;
+  CXP.__readerReady = true;
+
+  const READER_URL = /pdf|ppt|doc|reader|book|office|document/i;
+
+  const R = (CXP.reader = { atBottom: false });
+
+  R.stripDrop = () => {
+    // 少数阅读器用 #panView 这种内部滚动容器，优先取它
+    const inner = CXP.q('#panView, .panView, .viewer-container, .doc-viewer');
+    return inner || null;
+  };
+
+  R.tick = () => {
+    if (!CXP.cfg || !CXP.cfg.enabled || !CXP.cfg.reader.autoScroll) return;
+    if (!READER_URL.test(location.href)) return;
+
+    const box = R.stripDrop();
+    if (box) {
+      const max = box.scrollHeight - box.clientHeight;
+      if (max <= 100) return;
+      if (box.scrollTop >= max - 4) { R.atBottom = true; return; }
+      box.scrollTop += Number(CXP.cfg.reader.scrollStep) || 12;
+      return;
+    }
+
+    const doc = document.scrollingElement || document.documentElement;
+    if (!doc) return;
+    const max = doc.scrollHeight - window.innerHeight;
+    if (max <= 150) return;
+    if (doc.scrollTop >= max - 4) { R.atBottom = true; return; }
+    window.scrollBy(0, Number(CXP.cfg.reader.scrollStep) || 12);
+  };
+
+  setInterval(() => {
+    if (!CXP.cooldown('reader-tick', 110)) return;
+    try { R.tick(); } catch (_) {}
+  }, 100);
+})();
+
+
+/* ===================== src/content/ui/panel.js ===================== */
+/* CX Helper · 悬浮面板（仅顶层窗口；子 frame 通过 postMessage 上报日志与状态） */
+(() => {
+  const CXP = window.CXP;
+  if (CXP.__panelReady) return;
+  CXP.__panelReady = true;
+  if (window.top !== window) return;
+
+  const P = (CXP.panel = {
+    root: null,
+    logEl: null,
+    statusEl: null,
+    remote: { video: null, exam: null, batch: null },
+    lines: [],
+    reviewCursor: 0,
+    marked: false,
+    reviewSig: ''
+  });
+
+  const mk = (tag, cls, html) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (html != null) n.innerHTML = html;
+    return n;
+  };
+
+  const CHIPS = [
+    { key: 'video.autoPlay', label: '自动播放' },
+    { key: 'video.muted', label: '静音' },
+    { key: 'video.quizAuto', label: '弹窗题' },
+    { key: 'nav.autoNext', label: '下一节' },
+    { key: 'quiz.autoAnswer', label: '自动答题' }
+  ];
+
+  const getPath = (obj, path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
+  const setPath = (obj, path, val) => {
+    const ks = path.split('.');
+    const last = ks.pop();
+    const t = ks.reduce((o, k) => (o[k] = o[k] || {}), obj);
+    t[last] = val;
+  };
+
+  P.push = (line) => {
+    if (!line || !P.logEl) return;
+    P.lines.push(line);
+    if (P.lines.length > 120) P.lines.shift();
+
+    const row = mk('div', line.level === 'warn' ? 'warn' : line.level === 'error' ? 'error' : '');
+    const time = new Date(line.t).toTimeString().slice(0, 8);
+    row.innerHTML = '<span class="time">' + time + '</span>' + String(line.msg)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    P.logEl.appendChild(row);
+    while (P.logEl.children.length > 60) P.logEl.removeChild(P.logEl.firstChild);
+    P.logEl.scrollTop = P.logEl.scrollHeight;
+  };
+
+  P.setStatus = (key, value) => {
+    P.remote[key] = value;
+  };
+
+  const renderChips = () => {
+    const box = P.root.querySelector('.cxp-chips');
+    box.innerHTML = '';
+    CHIPS.forEach((c) => {
+      const chip = mk('span', 'cxp-chip' + (getPath(CXP.cfg, c.key) ? ' on' : ''), c.label);
+      chip.addEventListener('click', async () => {
+        const next = !getPath(CXP.cfg, c.key);
+        setPath(CXP.cfg, c.key, next);
+        chip.classList.toggle('on', next);
+        await CXP.saveCfg();
+      });
+      box.appendChild(chip);
+    });
+  };
+
+  /* ---------------- 考试复核清单 ---------------- */
+  const reviewSignature = (ex) => {
+    if (!ex || !ex.total) return 'none';
+    const ids = (ex.pending || []).map((p) => p.i).join(',');
+    return ex.answered + '/' + ex.total + '|' + ids + '|' + P.reviewCursor + '|' + (P.marked ? 1 : 0);
+  };
+
+  const renderReview = () => {
+    if (!P.root) return;
+    const box = P.root.querySelector('#cxp-review');
+    if (!box) return;
+
+    const ex = P.remote.exam;
+    if (!ex || !ex.total) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      P.reviewSig = 'none';
+      return;
+    }
+
+    const sig = reviewSignature(ex);
+    if (sig === P.reviewSig) { box.style.display = ''; return; }
+    P.reviewSig = sig;
+
+    box.style.display = '';
+    const pending = ex.pending || [];
+    box.innerHTML = '';
+
+    const head = mk('div', 'cxp-review-head');
+    const title = mk('span', 'cxp-review-title');
+    title.textContent = '考试复核 · 已答 ' + ex.answered + '/' + ex.total +
+      (pending.length ? ' · 未答 ' + pending.length : ' · 全部已答');
+    head.appendChild(title);
+
+    if (pending.length) {
+      const tools = mk('span', 'cxp-review-tools');
+
+      const nextBtn = mk('button', 'mini');
+      const cursor = P.reviewCursor % pending.length;
+      nextBtn.textContent = '依次 ' + (cursor + 1) + '/' + pending.length;
+      nextBtn.title = '依次跳到下一个未答题目';
+      nextBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const p = pending[P.reviewCursor % pending.length];
+        P.reviewCursor = (P.reviewCursor + 1) % pending.length;
+        CXP.broadcast({ type: 'cmd', cmd: 'scroll', idx: p.i });
+        renderReview(true);
+      });
+
+      const markBtn = mk('button', 'mini' + (P.marked ? ' on' : ''));
+      markBtn.textContent = P.marked ? '取消标黄' : '全部标黄';
+      markBtn.title = '一次性把所有未答题目标黄，扫一眼就知道哪还空着';
+      markBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        P.marked = !P.marked;
+        if (P.marked) CXP.broadcast({ type: 'cmd', cmd: 'mark', idx: pending.map((p) => p.i) });
+        else CXP.broadcast({ type: 'cmd', cmd: 'unmark' });
+        renderReview(true);
+      });
+
+      tools.appendChild(nextBtn);
+      tools.appendChild(markBtn);
+      head.appendChild(tools);
+    }
+
+    box.appendChild(head);
+
+    pending.slice(0, 6).forEach((p) => {
+      const row = mk('div', 'cxp-review-item');
+      row.textContent = '[' + p.i + '] ' + p.title;
+      row.title = '点击定位到该题';
+      row.addEventListener('click', () => {
+        CXP.broadcast({ type: 'cmd', cmd: 'scroll', idx: p.i });
+      });
+      box.appendChild(row);
+    });
+
+    if (pending.length > 6) {
+      box.appendChild(mk('div', 'cxp-review-more', '还有 ' + (pending.length - 6) + ' 题未答…'));
+    }
+  };
+
+  const refreshStatus = () => {
+    if (!P.statusEl) return;
+
+    const v = P.remote.video;
+    const kind = CXP.kindName(CXP.pageKind());
+    const bank = CXP.bank || { items: [], courses: () => [] };
+    const courseCount = bank.items.length ? bank.courses().length : 0;
+    const s = CXP.solver ? CXP.solver.stats : { bank: 0, tiku: 0, ai: 0 };
+    const ex = P.remote.exam;
+    const bt = P.remote.batch;
+
+    let text;
+    if (v && v.dur) {
+      text = '视频 ' + CXP.fmt(v.time) + '/' + CXP.fmt(v.dur) +
+        ' · ' + Number(v.rate).toFixed(2).replace(/\.?0+$/, '') + 'x' +
+        ' · ' + (v.paused ? '暂停' : '播放');
+    } else {
+      text = kind;
+    }
+
+    text += ' · 题库' + bank.items.length + '/' + courseCount + '课 · 答题' + s.bank + '/' + s.tiku + '/' + s.ai;
+
+    if (ex && ex.total) text += ' · 考试 ' + ex.answered + '/' + ex.total;
+    if (bt && bt.total) text += ' · 采集 ' + bt.i + '/' + bt.total;
+
+    const td = CXP.collector && CXP.collector.todo ? CXP.collector.todo.list.length : 0;
+    if (td) text += ' · 待办 ' + td;
+
+    P.statusEl.textContent = text;
+    renderReview();
+  };
+
+  /* ---------------- 批量采集按钮 ---------------- */
+  const updateBatchLabel = async () => {
+    if (!P.root || !CXP.collector) return;
+    const btn = P.root.querySelector('#cxp-batch');
+    if (!btn) return;
+    let st = null;
+    try { st = await CXP.collector.batch.state(); } catch (_) {}
+    btn.textContent = st ? '停止采集' : '批量采集';
+    btn.classList.toggle('danger', !!st);
+  };
+
+  P.mount = () => {
+    if (document.getElementById('cxp-panel')) return;
+    if (!CXP.cfg || !CXP.cfg.panel || !CXP.cfg.panel.visible) return;
+
+    const root = mk('div');
+    root.id = 'cxp-panel';
+    root.innerHTML =
+      '<div class="cxp-head">' +
+        '<span class="cxp-dot"></span>' +
+        '<span class="cxp-title">CX Helper</span><span class="cxp-by">xeit</span>' +
+        '<span class="cxp-kind">' + CXP.kindName(CXP.pageKind()) + '</span>' +
+        '<span class="cxp-spacer"></span>' +
+        '<button class="cxp-min" title="收起/展开">—</button>' +
+      '</div>' +
+      '<div class="cxp-body">' +
+        '<div class="cxp-status">初始化…</div>' +
+        '<div class="cxp-chips"></div>' +
+        '<div class="cxp-review" id="cxp-review" style="display:none"></div>' +
+        '<div class="cxp-speed"><span>倍速</span>' +
+          '<input type="range" min="1" max="3" step="0.25">' +
+          '<b>' + Number(CXP.cfg.video.speed).toFixed(2).replace(/\.?0+$/, '') + 'x</b></div>' +
+        '<div class="cxp-log"></div>' +
+        '<div class="cxp-foot">' +
+          '<button id="cxp-open">设置</button>' +
+          '<button id="cxp-solve">立即答题</button>' +
+          '<button id="cxp-collect" title="抓取本页已批改题目与正确答案入库">抓答案</button>' +
+          '<button id="cxp-batch" title="在作业/考试列表页启动，自动遍历回看页采集">批量采集</button>' +
+        '</div>' +
+      '</div>';
+
+    document.documentElement.appendChild(root);
+    P.root = root;
+    P.logEl = root.querySelector('.cxp-log');
+    P.statusEl = root.querySelector('.cxp-status');
+
+    renderChips();
+    refreshStatus();
+
+    /* 待办数量：进页面就先读一次 */
+    if (CXP.collector && CXP.collector.todo) {
+      CXP.collector.todo.load().then(() => refreshStatus()).catch(() => {});
+    }
+
+    const speed = root.querySelector('.cxp-speed input');
+    const speedVal = root.querySelector('.cxp-speed b');
+    speed.value = String(CXP.cfg.video.speed);
+    speed.addEventListener('input', async () => {
+      const v = Number(speed.value);
+      speedVal.textContent = v.toFixed(2).replace(/\.?0+$/, '') + 'x';
+      CXP.cfg.video.speed = v;
+      await CXP.saveCfg();
+      if (CXP.video && CXP.video.el) {
+        try { CXP.video.el.playbackRate = v; } catch (_) {}
+      }
+    });
+
+    root.querySelector('.cxp-min').addEventListener('click', (e) => {
+      e.stopPropagation();
+      root.classList.toggle('min');
+    });
+
+    root.querySelector('#cxp-open').addEventListener('click', () => CXP.send({ type: 'cx_open_options' }));
+
+    root.querySelector('#cxp-solve').addEventListener('click', () => {
+      if (CXP.quiz && CXP.quiz.runNow) CXP.quiz.runNow();
+      else CXP.log('当前 frame 没有测验模块', 'warn');
+    });
+
+    root.querySelector('#cxp-collect').addEventListener('click', async () => {
+      if (!CXP.collector) return CXP.log('采集模块未加载', 'warn');
+      const n = await CXP.collector.run();
+      if (n) CXP.log('已抓取 ' + n + ' 题，可在设置页按课程导出');
+    });
+
+    root.querySelector('#cxp-batch').addEventListener('click', async () => {
+      if (!CXP.collector) return CXP.log('采集模块未加载', 'warn');
+      const st = await CXP.collector.batch.state();
+      if (st) await CXP.collector.batch.stop();
+      else await CXP.collector.batch.start();
+      updateBatchLabel();
+    });
+
+    /* 拖动 */
+    const head = root.querySelector('.cxp-head');
+    let drag = null;
+    head.addEventListener('mousedown', (e) => {
+      if (e.target.tagName === 'BUTTON') return;
+      const rect = root.getBoundingClientRect();
+      drag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+      root.style.right = 'auto';
+      root.style.bottom = 'auto';
+      root.style.left = rect.left + 'px';
+      root.style.top = rect.top + 'px';
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!drag) return;
+      const x = Math.max(0, Math.min(window.innerWidth - root.offsetWidth, e.clientX - drag.dx));
+      const y = Math.max(0, Math.min(window.innerHeight - 40, e.clientY - drag.dy));
+      root.style.left = x + 'px';
+      root.style.top = y + 'px';
+    });
+    window.addEventListener('mouseup', () => { drag = null; });
+
+    /* 日志与定时刷新 */
+    CXP.onLog((line) => P.push(line));
+    CXP.logs.slice(-20).forEach((line) => P.push(line));
+    setInterval(refreshStatus, 900);
+    setInterval(updateBatchLabel, 3000);
+    updateBatchLabel();
+
+    /* Alt + X 显隐 */
+    window.addEventListener('keydown', (e) => {
+      if (e.altKey && (e.key === 'x' || e.key === 'X')) {
+        root.style.display = root.style.display === 'none' ? '' : 'none';
+      }
+    });
+
+    /* 接收子 frame 的日志 / 状态 */
+    window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (!d || d.__cxp !== 1) return;
+      if (d.type === 'log') P.push(d.line);
+      else if (d.type === 'status') P.setStatus(d.key, d.value);
+    });
+
+    CXP.log('面板已挂载（Alt+X 显隐）');
+  };
+})();
+
+
+/* ===================== src/content/boot.js ===================== */
+/* CX Helper · 启动入口：加载配置与题库 → 挂面板 → 各模块轮询 → 批量采集续跑 */
+(async () => {
+  const CXP = window.CXP;
+  if (CXP.__booted) return;
+  CXP.__booted = true;
+
+  await CXP.loadCfg();
+  await CXP.bank.load();
+
+  /* 其它上下文（设置页裁决冲突、批量采集写库）改动后热重载题库 */
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local') return;
+        if (!changes.cx_bank && !changes.cx_bank_off) return;
+        if (!CXP.cooldown('bank-reload', 1200)) return;
+        const p = CXP.bank.load();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      });
+    }
+  } catch (_) {}
+
+  if (window.top === window) {
+    try { CXP.panel.mount(); } catch (e) { console.warn('[CX Helper] 面板挂载失败', e); }
+  }
+
+  const kind = CXP.pageKind();
+  CXP.log('CX Helper v' + CXP.VERSION + ' 启动 · ' + location.host + location.pathname + ' · ' + CXP.kindName(kind));
+
+  if (!CXP.cfg.enabled) CXP.log('总开关处于关闭状态，仅显示面板', 'warn');
+
+  /* 视频循环：1.5s 一次 */
+  setInterval(() => {
+    try {
+      const p = CXP.video.tick();
+      if (p && typeof p.catch === 'function') p.catch((e) => CXP.log('video 异常：' + e.message, 'error'));
+    } catch (e) {
+      CXP.log('video 异常：' + e.message, 'error');
+    }
+  }, 1500);
+
+  /* 测验循环：2.5s 一次，异步渲染的题型也能捕到 */
+  setInterval(() => {
+    try {
+      const p = CXP.quiz.tick();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (_) {}
+  }, 2500);
+
+  /* 顶层指令：切章、复核定位、批量标黄 */
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (!d || d.__cxp !== 1) return;
+    if (d.type !== 'cmd') return;
+    if (d.cmd === 'next' && CXP.nav) CXP.nav.goNext(d.reason || 'remote');
+    if (d.cmd === 'scroll' && CXP.quiz) CXP.quiz.scrollTo(d.idx);
+    if (d.cmd === 'mark' && CXP.quiz) CXP.quiz.markAll(d.idx || []);
+    if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
+  });
+
+  /* 来自设置页的指令（批量采集 / 立即答题） */
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+      chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+        if (!msg || !msg.type) return;
+        if (!CXP.collector) return;
+
+        if (msg.type === 'cx_batch_start') {
+          CXP.collector.batch.start().then((n) => respond({ ok: n > 0, n: n })).catch((e) => respond({ ok: false, error: e.message }));
+          return true;
+        }
+        if (msg.type === 'cx_batch_stop') {
+          CXP.collector.batch.stop().then(() => respond({ ok: true })).catch(() => respond({ ok: false }));
+          return true;
+        }
+        if (msg.type === 'cx_quiz_run') {
+          if (CXP.quiz) CXP.quiz.runNow();
+          respond({ ok: true });
+          return true;
+        }
+        if (msg.type === 'cx_todo_retry') {
+          CXP.collector.batch.retryTodo()
+            .then((n) => respond({ ok: n > 0, n: n }))
+            .catch((e) => respond({ ok: false, error: e.message }));
+          return true;
+        }
+      });
+    }
+  } catch (_) {}
+
+  /* 批量采集续跑：只在顶层执行，命中队列就采集并跳下一页 */
+  if (window.top === window && CXP.collector) {
+    setTimeout(() => {
+      try {
+        const p = CXP.collector.batch.resume();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {}
+    }, 600);
+  }
+})();
+
+/* ===================== userscript tail ===================== */
+/* 题库与配置写在 localStorage（cx_bank / cx_cfg / cx_pending），与扩展版互不影响。 */

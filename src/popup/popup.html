@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CX Helper · 设置</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="head">
+    <div class="brand">
+      <span class="dot"></span>
+      <b>CX Helper</b><span class="by">xeit 出品</span>
+      <small id="ver">v1.0.0</small>
+    </div>
+    <label class="switch" title="总开关">
+      <input type="checkbox" id="enabled" />
+      <span></span>
+    </label>
+  </header>
+
+  <main>
+    <section>
+      <h3>视频</h3>
+      <label class="row"><span>自动播放 / 暂停续播</span><input type="checkbox" id="video.autoPlay" /></label>
+      <label class="row"><span>自动静音</span><input type="checkbox" id="video.muted" /></label>
+      <label class="row">
+        <span>播放倍速</span>
+        <span class="speed"><input type="range" id="video.speed" min="1" max="3" step="0.25" /><b id="speedVal">1.5x</b></span>
+      </label>
+      <label class="row"><span>跳过片头（秒）</span><input type="number" id="video.skipIntroSec" min="0" max="300" step="5" /></label>
+      <label class="row"><span>视频弹窗题自动作答</span><input type="checkbox" id="video.quizAuto" /></label>
+      <label class="row"><span>题库未命中时盲猜</span><input type="checkbox" id="video.guessOnMiss" /></label>
+    </section>
+
+    <section>
+      <h3>章节与测验</h3>
+      <label class="row"><span>播完自动下一节</span><input type="checkbox" id="nav.autoNext" /></label>
+      <label class="row"><span>切换最小间隔（ms）</span><input type="number" id="nav.delayMs" min="3000" step="500" /></label>
+      <label class="row"><span>测验自动答题</span><input type="checkbox" id="quiz.autoAnswer" /></label>
+      <label class="row"><span>答完自动提交</span><input type="checkbox" id="quiz.autoSubmit" /></label>
+      <label class="row"><span>有未答题目时不提交</span><input type="checkbox" id="quiz.submitOnlyWhenSolved" /></label>
+      <label class="row"><span>文档 / PPT 自动滚动</span><input type="checkbox" id="reader.autoScroll" /></label>
+      <label class="row"><span>模糊匹配阈值</span><input type="number" id="fuzzyThreshold" min="0.5" max="1" step="0.01" /></label>
+    </section>
+
+    <section>
+      <h3>考试页</h3>
+      <label class="row"><span>只作答、拦截自动交卷</span><input type="checkbox" id="exam.guard" /></label>
+      <label class="row"><span>考试页也自动作答</span><input type="checkbox" id="exam.autoAnswer" /></label>
+      <p class="hint">开启守卫后，考试页答完不会自动提交，面板会弹出「考试复核」清单，点条目可直接定位到未答题目，确认无误再手动交卷。</p>
+    </section>
+
+    <section>
+      <h3>课程题库 <b id="courseTotal">0</b> 条 / <b id="courseCount">0</b> 门</h3>
+      <label class="row"><span>本次导入归入课程</span><input type="text" id="importCourse" placeholder="留空则用文件名或 JSON 的 course" /></label>
+      <label class="row"><span>答案冲突时采用新答案</span><input type="checkbox" id="bank.preferNew" /></label>
+      <div id="courseList" class="courses"></div>
+      <p class="hint">取消勾选 = 该课程题库不参与匹配；导出/删除按课程维度，方便一课一个 JSON。</p>
+    </section>
+
+    <section>
+      <h3>采集待办 <b id="todoCount">0</b></h3>
+      <div id="todoList" class="courses"></div>
+      <div class="btns">
+        <button id="todoRetry" class="btn">重跑待办</button>
+        <button id="todoClear" class="btn danger">清空</button>
+      </div>
+      <p class="hint">批量采集遇到「没批改 / 没有正确答案」的页面会记到这里；等老师批改后再「重跑待办」补采，成功的会自动移出。</p>
+    </section>
+
+    <section>
+      <h3>题库冲突 <b id="conflictCount">0</b></h3>
+      <div id="conflictList" class="courses"></div>
+      <div class="btns">
+        <button id="conflictNew" class="btn">全部采用新答案</button>
+        <button id="conflictOld" class="btn ghost">全部保留旧答案</button>
+        <button id="conflictExport" class="btn ghost">导出冲突</button>
+      </div>
+      <p class="hint">同一道题出现不同答案时不会静默覆盖：灰色是题库现有答案，绿色是新来的答案，逐条或批量裁决。</p>
+    </section>
+
+    <section>
+      <h3>批量采集</h3>
+      <div class="btns">
+        <button id="batchStart" class="btn">启动批量采集</button>
+        <button id="batchStop" class="btn danger">停止</button>
+      </div>
+      <p class="hint" id="batchInfo">在「作业 / 考试列表」页启动：自动逐页打开回看页，抽取正确答案按课程入库，完成后自动回列表页。</p>
+    </section>
+
+    <section>
+      <h3>AI 兜底答题</h3>
+      <label class="row"><span>启用</span><input type="checkbox" id="ai.enabled" /></label>
+      <label class="row"><span>服务商</span><select id="ai.provider"></select></label>
+      <label class="row"><span>Base URL</span><input type="text" id="ai.baseUrl" placeholder="https://api.deepseek.com/v1" /></label>
+      <label class="row"><span>API Key</span><input type="password" id="ai.apiKey" placeholder="sk-..." /></label>
+      <label class="row"><span>模型</span><input type="text" id="ai.model" placeholder="deepseek-chat" /></label>
+      <label class="row"><span>每批合并题数</span><input type="number" id="ai.batchSize" min="1" max="10" step="1" /></label>
+      <div class="btns">
+        <button id="aiTest" class="btn ghost">测试连通</button>
+        <span id="aiResult" class="hint"></span>
+      </div>
+      <p class="hint">只有本地题库没命中的题才会走 AI，且按 <code>每批合并题数</code> 打包发送，省 token。DeepSeek 用 <code>https://api.deepseek.com/v1</code> + <code>deepseek-chat</code>。</p>
+    </section>
+
+    <section>
+      <h3>外部题库接口</h3>
+      <label class="row"><span>启用</span><input type="checkbox" id="tiku.enabled" /></label>
+      <label class="row"><span>接口地址</span><input type="text" id="tiku.url" placeholder="http://127.0.0.1:8060/adapter-service/search" /></label>
+      <label class="row"><span>请求方法</span><select id="tiku.method"><option value="POST">POST</option><option value="GET">GET</option></select></label>
+      <label class="row"><span>请求体模板</span><input type="text" id="tiku.body" placeholder='{"question":"{{q}}","type":"{{type}}"}' /></label>
+      <div class="btns">
+        <button id="tikuTest" class="btn ghost">测试接口</button>
+        <span id="tikuResult" class="hint"></span>
+      </div>
+      <p class="hint">兼容 TikuAdapter / 8060 一类适配器：<code>{{q}}</code> 是题干占位，返回体里出现 <code>answer</code> / <code>ans</code> / <code>data</code> 任一字段即可自动提取。</p>
+    </section>
+
+    <section>
+      <h3>题库 <b id="bankCount">0</b> 条</h3>
+      <div class="btns">
+        <button id="importFile" class="btn">导入文件</button>
+        <button id="exportBank" class="btn ghost">导出 JSON</button>
+        <button id="clearBank" class="btn danger">清空题库</button>
+      </div>
+      <input type="file" id="fileInput" accept=".json,.txt" hidden />
+      <textarea id="bankText" placeholder="粘贴 JSON 或文本格式：&#10;题目：JavaScript 中用于声明常量的关键字是？&#10;答案：A&#10;类型：单选"></textarea>
+      <div class="btns">
+        <button id="importText" class="btn">导入粘贴内容</button>
+        <button id="copyPending" class="btn ghost">复制待补题目 <b id="pendingCount">0</b></button>
+      </div>
+      <p class="hint">答案支持 <code>A</code> / <code>AB</code> / <code>正确</code> / 选项原文 / 填空多空用 <code>|</code> 分隔。</p>
+    </section>
+
+    <section>
+      <h3>调试</h3>
+      <div class="btns">
+        <button id="openTab" class="btn ghost">在新标签页打开</button>
+        <button id="resetCfg" class="btn danger">恢复默认设置</button>
+      </div>
+      <p class="hint" id="hint">所有改动即时保存，已打开的页面会自动热重载。面板快捷键：Alt + X。</p>
+    </section>
+  </main>
+
+  <script src="../content/core/util.js"></script>
+  <script src="../shared/defaults.js"></script>
+  <script src="../content/core/bank.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+/* CX Helper · 启动入口：加载配置与题库 → 挂面板 → 各模块轮询 → 批量采集续跑 */
+(async () => {
+  const CXP = window.CXP;
+  if (CXP.__booted) return;
+  CXP.__booted = true;
+
+  await CXP.loadCfg();
+  await CXP.bank.load();
+
+  /* 其它上下文（设置页裁决冲突、批量采集写库）改动后热重载题库 */
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local') return;
+        if (!changes.cx_bank && !changes.cx_bank_off) return;
+        if (!CXP.cooldown('bank-reload', 1200)) return;
+        const p = CXP.bank.load();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      });
+    }
+  } catch (_) {}
+
+  if (window.top === window) {
+    try { CXP.panel.mount(); } catch (e) { console.warn('[CX Helper] 面板挂载失败', e); }
+  }
+
+  const kind = CXP.pageKind();
+  CXP.log('CX Helper v' + CXP.VERSION + ' 启动 · ' + location.host + location.pathname + ' · ' + CXP.kindName(kind));
+
+  if (!CXP.cfg.enabled) CXP.log('总开关处于关闭状态，仅显示面板', 'warn');
+
+  /* 视频循环：1.5s 一次 */
+  setInterval(() => {
+    try {
+      const p = CXP.video.tick();
+      if (p && typeof p.catch === 'function') p.catch((e) => CXP.log('video 异常：' + e.message, 'error'));
+    } catch (e) {
+      CXP.log('video 异常：' + e.message, 'error');
+    }
+  }, 1500);
+
+  /* 测验循环：2.5s 一次，异步渲染的题型也能捕到 */
+  setInterval(() => {
+    try {
+      const p = CXP.quiz.tick();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (_) {}
+  }, 2500);
+
+  /* 顶层指令：切章、复核定位、批量标黄 */
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (!d || d.__cxp !== 1) return;
+    if (d.type !== 'cmd') return;
+    if (d.cmd === 'next' && CXP.nav) CXP.nav.goNext(d.reason || 'remote');
+    if (d.cmd === 'scroll' && CXP.quiz) CXP.quiz.scrollTo(d.idx);
+    if (d.cmd === 'mark' && CXP.quiz) CXP.quiz.markAll(d.idx || []);
+    if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
+  });
+
+  /* 来自设置页的指令（批量采集 / 立即答题） */
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+      chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+        if (!msg || !msg.type) return;
+        if (!CXP.collector) return;
+
+        if (msg.type === 'cx_batch_start') {
+          CXP.collector.batch.start().then((n) => respond({ ok: n > 0, n: n })).catch((e) => respond({ ok: false, error: e.message }));
+          return true;
+        }
+        if (msg.type === 'cx_batch_stop') {
+          CXP.collector.batch.stop().then(() => respond({ ok: true })).catch(() => respond({ ok: false }));
+          return true;
+        }
+        if (msg.type === 'cx_quiz_run') {
+          if (CXP.quiz) CXP.quiz.runNow();
+          respond({ ok: true });
+          return true;
+        }
+        if (msg.type === 'cx_todo_retry') {
+          CXP.collector.batch.retryTodo()
+            .then((n) => respond({ ok: n > 0, n: n }))
+            .catch((e) => respond({ ok: false, error: e.message }));
+          return true;
+        }
+      });
+    }
+  } catch (_) {}
+
+  /* 批量采集续跑：只在顶层执行，命中队列就采集并跳下一页 */
+  if (window.top === window && CXP.collector) {
+    setTimeout(() => {
+      try {
+        const p = CXP.collector.batch.resume();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {}
+    }, 600);
+  }
+})();

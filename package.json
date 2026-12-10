@@ -1,0 +1,31 @@
+{
+  "name": "cx-helper",
+  "version": "1.4.0",
+  "private": true,
+  "description": "xeit 出品的学习通网课助手：视频自动播放/倍速、三通道答题、答案采集、考试复核守卫",
+  "license": "MIT",
+  "author": "xeit",
+  "homepage": "https://github.com/xeit/cx-helper",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xeit/cx-helper.git"
+  },
+  "keywords": [
+    "chaoxing",
+    "xuexitong",
+    "browser-extension",
+    "manifest-v3",
+    "userscript",
+    "automation"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node tools/validate.mjs && node tools/selftest.mjs",
+    "build": "node tools/build-userscript.mjs",
+    "icons": "node tools/make_icons.mjs",
+    "status": "node tools/browser-status.mjs",
+    "watch": "node tools/browser-status.mjs --watch"
+  }
+}
