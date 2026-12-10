@@ -16,9 +16,9 @@ const cs = manifest.content_scripts[0];
 
 const header = `// ==UserScript==
 // @name         CX Helper · 学习通网课助手（xeit 出品）
-// @namespace    https://github.com/xeit/cx-helper
-// @homepageURL  https://github.com/xeit/cx-helper
-// @supportURL   https://github.com/xeit/cx-helper/issues
+// @namespace    https://github.com/hl243163-rgb/cx-helper
+// @homepageURL  https://github.com/hl243163-rgb/cx-helper
+// @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
 // @version      ${manifest.version}

@@ -364,7 +364,7 @@ CI（`.github/workflows/ci.yml`）在每次 push 跑 `validate` + `selftest`，�
 
 ## License
 
-MIT © 2026 [xeit](https://github.com/xeit)
+MIT © 2026 [xeit](https://github.com/hl243163-rgb)
 
 本项目是一个浏览器端自动化工具，用于个人学习与技术研究；请自行判断在所在学校与平台规则下的使用范围。
 

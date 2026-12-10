@@ -1,6 +1,6 @@
 # 发布到 GitHub
 
-仓库已经在本机准备好：分支 `main`、首次提交完成、`origin` 已指向 `https://github.com/xeit/cx-helper.git`。
+仓库已经在本机准备好：分支 `main`、首次提交完成、`origin` 已指向 `https://github.com/hl243163-rgb/cx-helper.git`。
 只差一步**账号认证**——这步由你本人完成，三种做法任选其一。
 
 ```bash
@@ -26,7 +26,7 @@ git push -u origin main
 
 > 如果 `git push` 提示 `could not read Username`，说明本机没有装 Git Credential Manager。
 > 改用方式 B，或在 GitHub → Settings → Developer settings → Personal access tokens 生成一个 `repo` 权限的 token，
-> 然后执行 `git push https://<你的用户名>:<TOKEN>@github.com/xeit/cx-helper.git main`。
+> 然后执行 `git push https://<你的用户名>:<TOKEN>@github.com/hl243163-rgb/cx-helper.git main`。
 
 ## 方式 B：装 GitHub CLI（后续发版更省事）
 
@@ -48,8 +48,8 @@ gh release create v1.4.0 dist/cx-helper.user.js --title "v1.4.0" --notes-file CH
 
 ```bash
 cd cx-helper
-git push https://<用户名>:<TOKEN>@github.com/xeit/cx-helper.git main
-git remote set-url origin https://github.com/xeit/cx-helper.git   # 推完把 token 从 URL 里去掉
+git push https://<用户名>:<TOKEN>@github.com/hl243163-rgb/cx-helper.git main
+git remote set-url origin https://github.com/hl243163-rgb/cx-helper.git   # 推完把 token 从 URL 里去掉
 ```
 
 ---
@@ -61,8 +61,8 @@ git remote set-url origin https://github.com/xeit/cx-helper.git   # 推完把 to
 ```bash
 cd cx-helper
 # 把 xeit 换成你的用户名（例：zhangsan）
-grep -rl "github.com/xeit" --include="*.json" --include="*.md" --include="*.mjs" . \
-  | xargs sed -i 's#github.com/xeit#github.com/zhangsan#g'
+grep -rl "github.com/hl243163-rgb" --include="*.json" --include="*.md" --include="*.mjs" . \
+  | xargs sed -i 's#github.com/hl243163-rgb#github.com/zhangsan#g'
 git commit -am "chore: 更新仓库链接"
 ```
 
