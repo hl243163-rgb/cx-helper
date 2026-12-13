@@ -4,10 +4,17 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.4.2';
+  CXP.VERSION = '1.4.3';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
+
+  /* 扩展身份在脚本加载时就记住：之后即使扩展被 reload 导致上下文失效，
+     extId 仍然可用，用来拼 chrome-extension:// 地址开设置页。 */
+  CXP.hasExt = (() => {
+    try { return !!(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id); } catch (_) { return false; }
+  })();
+  CXP.extId = CXP.hasExt ? (() => { try { return chrome.runtime.id; } catch (_) { return ''; } })() : '';
 
   /* ---------------- 日志 ---------------- */
   const isTop = () => {
@@ -188,12 +195,58 @@
   CXP.send = (msg) => new Promise((resolve) => {
     try {
       if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-        chrome.runtime.sendMessage(msg, (res) => { void chrome.runtime.lastError; resolve(res || null); });
+        chrome.runtime.sendMessage(msg, (res) => {
+          const err = chrome.runtime.lastError;
+          if (err) CXP.markStale(String(err.message || err));
+          resolve(res || null);
+        });
         return;
       }
-    } catch (_) {}
+    } catch (e) {
+      // 扩展被 reload/更新后，本页的 chrome.* 会抛 "Extension context invalidated"
+      CXP.markStale(String((e && e.message) || e));
+    }
     resolve(null);
   });
+
+  /* ---------------- 扩展上下文健康度 ---------------- */
+  CXP.health = { stale: false, reason: '' };
+
+  CXP.markStale = (reason) => {
+    if (CXP.health.stale) return;
+    CXP.health = { stale: true, reason: reason || '扩展上下文已失效' };
+    CXP.log('扩展上下文失效：' + CXP.health.reason + '。请按 F5 刷新本页', 'error');
+  };
+
+  /**
+   * 检查本页的扩展上下文是否还有效。
+   * 失效（插件被 reload/更新）时返回 stale=true，界面据此提示刷新。
+   */
+  CXP.ensureFresh = () => {
+    if (!CXP.hasExt) return { stale: false, reason: '' };
+    try {
+      const manifest = chrome.runtime.getManifest();
+      if (manifest && manifest.version && manifest.version !== CXP.VERSION) {
+        return {
+          stale: true,
+          reason: '插件已升级到 v' + manifest.version + '，本页仍运行 v' + CXP.VERSION
+        };
+      }
+      return { stale: false, reason: '' };
+    } catch (e) {
+      return { stale: true, reason: '扩展上下文已失效（插件被重新加载或更新）' };
+    }
+  };
+
+  /** 设置页地址：优先 chrome.runtime.getURL，失效后退到加载时记住的 extId */
+  CXP.settingsUrl = () => {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
+        return chrome.runtime.getURL('src/popup/popup.html');
+      }
+    } catch (_) {}
+    return CXP.extId ? 'chrome-extension://' + CXP.extId + '/src/popup/popup.html' : '';
+  };
 
   /* ---------------- 跨 frame 广播 ---------------- */
   CXP.broadcast = (msg) => {

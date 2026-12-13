@@ -154,6 +154,68 @@
     }
   };
 
+  /* ---------------- 扩展上下文失效提示 ---------------- */
+  const STALE_ID = 'cxp-stale';
+
+  const showStale = (reason) => {
+    if (!P.root) return;
+    let box = P.root.querySelector('#' + STALE_ID);
+    if (!box) {
+      box = mk('div', 'cxp-stale');
+      box.id = STALE_ID;
+      const text = mk('span', 'cxp-stale-text');
+      const btn = mk('button', 'cxp-stale-btn', '刷新页面');
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        location.reload();
+      });
+      box.appendChild(text);
+      box.appendChild(btn);
+      const body = P.root.querySelector('.cxp-body');
+      body.insertBefore(box, P.statusEl);
+    }
+    const text = box.querySelector('.cxp-stale-text');
+    if (text) text.textContent = reason + '；点右侧刷新后即可正常使用';
+    box.style.display = '';
+    P.staleShown = true;
+  };
+
+  const hideStale = () => {
+    if (!P.root) return;
+    const box = P.root.querySelector('#' + STALE_ID);
+    if (box) box.style.display = 'none';
+    P.staleShown = false;
+  };
+
+  /* ---------------- 打开设置页：优先直接开标签页，不依赖后台 ---------------- */
+  const openSettings = () => {
+    CXP.log('正在打开设置页…');
+    const url = CXP.settingsUrl();
+    if (!url) {
+      CXP.log('拿不到扩展地址：可能已被卸载，或当前是 userscript 模式', 'error');
+      return;
+    }
+
+    // 同步 window.open 能保住用户手势，也不会被 service worker 未唤醒拖住
+    let win = null;
+    try { win = window.open(url, '_blank'); } catch (_) {}
+    if (win) {
+      CXP.log('设置页已在新标签页打开');
+      return;
+    }
+
+    // 被弹窗拦截时再交给后台
+    CXP.send({ type: 'cx_open_options' }).then((res) => {
+      if (res && res.ok) {
+        CXP.log('设置页已通过后台打开');
+        return;
+      }
+      const fresh = CXP.ensureFresh();
+      if (fresh.stale) showStale(fresh.reason);
+      CXP.log('设置页打不开。手动方式：扩展图标 → 右键 →「选项」；或把下面地址粘到地址栏：' + url, 'error');
+    });
+  };
+
   const refreshStatus = () => {
     if (!P.statusEl) return;
 
@@ -187,6 +249,10 @@
 
     P.statusEl.textContent = text;
     renderReview();
+
+    const fresh = CXP.ensureFresh();
+    if (fresh.stale) showStale(fresh.reason);
+    else if (P.staleShown) hideStale();
   };
 
   /* ---------------- 批量采集按钮 ---------------- */
@@ -262,7 +328,7 @@
       root.classList.toggle('min');
     });
 
-    root.querySelector('#cxp-open').addEventListener('click', () => CXP.send({ type: 'cx_open_options' }));
+    root.querySelector('#cxp-open').addEventListener('click', openSettings);
 
     root.querySelector('#cxp-solve').addEventListener('click', () => {
       /* 题目可能在任何一层 iframe，广播给所有 frame，由持有题目的那个执行 */
@@ -335,4 +401,9 @@
 
     CXP.log('面板已挂载（Alt+X 显隐）');
   };
+
+  /* 供预览与自检使用 */
+  P.showStale = showStale;
+  P.hideStale = hideStale;
+  P.openSettings = openSettings;
 })();

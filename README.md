@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.2-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.3-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-69%2F69-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-75%2F75-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：69/69
+模块加载：12/12    断言通过：75/75
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -307,6 +307,16 @@ ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语�
 **Q：DeepSeek 报 401/402？** Key 错或余额不足。**报超时？** 确认 baseUrl 带 `/v1`，并给过域名授权。
 
 **Q：弹窗题答完视频还停着？** 点一次播放即可，插件随后接管；下一题正常。
+
+**Q：面板点「设置」没反应？**
+
+1.4.3 起设置页走双通道（直接开标签页 → 后台 `openOptionsPage` → `tabs.create` 兜底），并且会在拿不到响应时给出可复制地址。
+
+如果**同时**满足这些现象：设置点了没反应、AI 不工作、抓到的题重启后丢失 ——说明**扩展上下文已失效**：你 reload 了扩展但课程页没刷新。面板顶部会出现红条：
+
+![扩展上下文失效提示](docs/stale.png)
+
+点「刷新页面」即可恢复（`F5` 同理）。另外两种手动入口：扩展图标 → 右键 →「选项」，或把日志里打印的 `chrome-extension://<id>/src/popup/popup.html` 粘到地址栏。
 
 **Q：视频播完不自动下一节？**
 
@@ -378,7 +388,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 69 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 75 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

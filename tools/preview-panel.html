@@ -47,6 +47,10 @@
       CXP.bank.items = [{ q: '示例题', answer: 'A' }];
       CXP.bank.stats = { hit: 12, miss: 3, ai: 1 };
       CXP.solver = { stats: { bank: 12, tiku: 3, ai: 5, miss: 1 } };
+      /* ?stale=1 时模拟"插件已升级但页面没刷新"，用于截图展示失效横幅 */
+      if (/[?&]stale=1/.test(location.search)) {
+        CXP.ensureFresh = () => ({ stale: true, reason: '插件已升级到 v1.4.3，本页仍运行 v1.4.2' });
+      }
       CXP.panel.mount();
       CXP.panel.setStatus('video', { time: 412, dur: 1380, rate: 1.5, paused: false, muted: true });
       CXP.panel.setStatus('exam', {

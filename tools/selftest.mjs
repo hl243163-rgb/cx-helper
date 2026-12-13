@@ -353,6 +353,27 @@ const submitResult = await CXP.quiz.submit();
 check('无提交按钮时 submit 返回 false', submitResult, false);
 check('submit 未把页面误判为已提交', CXP.quiz.submitted, false);
 
+/* ---------------- v1.4.3：扩展上下文健康度 ---------------- */
+check('非扩展环境 hasExt 为 false', CXP.hasExt, false);
+check('非扩展环境 ensureFresh 不误报失效', CXP.ensureFresh().stale, false);
+check('非扩展环境 settingsUrl 为空', CXP.settingsUrl(), '');
+check('markStale 记录原因', (() => {
+  CXP.health = { stale: false, reason: '' };
+  CXP.markStale('Extension context invalidated');
+  const r = CXP.health.stale && /invalidated/.test(CXP.health.reason);
+  CXP.health = { stale: false, reason: '' };
+  return r;
+})(), true);
+check('markStale 只记第一次（不刷屏）', (() => {
+  CXP.health = { stale: false, reason: '' };
+  CXP.markStale('第一次');
+  CXP.markStale('第二次');
+  const r = CXP.health.reason === '第一次';
+  CXP.health = { stale: false, reason: '' };
+  return r;
+})(), true);
+check('settingsUrl 在无 extId 时不抛异常', typeof CXP.settingsUrl(), 'string');
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');

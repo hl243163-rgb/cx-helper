@@ -2,6 +2,26 @@
 
 本项目遵循语义化版本（`主.次.修订`）。所有时间均为本地发布日。
 
+## 1.4.3 · 修复「设置页打不开」，并把扩展上下文失效变可见
+
+**症状**：面板里点「设置」毫无反应，其它按钮（抓答案、批量采集）都正常。
+
+**根因**：扩展被重新加载/升级后，已经打开的页面失去扩展上下文——`chrome.runtime.sendMessage` 抛 `Extension context invalidated`。面板里的纯 JS 功能（日志、答题、采集）照旧能用，任何走 `chrome.*` 的动作（开设置、AI、storage 落盘）全部静默失败。
+
+**修复**
+
+- 设置页改为**双通道**：先同步 `window.open(chrome-extension://<id>/src/popup/popup.html)`（保住用户手势、不依赖 service worker），被拦截再走后台 `openOptionsPage`；后台再失败则 `tabs.create` 兜底
+- `manifest.web_accessible_resources` 放行 `src/popup/*`，让上面这条直开通道成立
+- 加载时记住 `chrome.runtime.id`，即使上下文失效也能拼出设置页地址
+- 新增 `CXP.ensureFresh()`：对比 `chrome.runtime.getManifest().version` 与页面内的 `CXP.VERSION`，不一致或调用抛错即判定失效
+- 面板顶部出现红色横幅：`插件已升级到 vX，本页仍运行 vY；点右侧刷新后即可正常使用`，带「刷新页面」按钮（见 `docs/stale.png`）
+- `CXP.send()` 捕获失效异常并调用 `markStale()`，日志里明确写「请按 F5 刷新本页」，不再静默
+- 设置页真打不开时，日志直接给出可复制的 `chrome-extension://…` 地址与「右键图标 → 选项」的手动路径
+
+**测试**
+
+- 自检 69 → 75 条：非扩展环境不误报失效、`settingsUrl` 不抛异常、`markStale` 记录原因且只记第一次（防刷屏）
+
 ## 1.4.2 · 修复「有时不自动下一节 / 有时不自动提交」
 
 两个症状同源：都是**单次触发、失败不重试**，一次没点成功就永久停住。这一版把两处都改成可自愈的状态机。

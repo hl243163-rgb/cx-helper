@@ -204,3 +204,34 @@
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
+
+/* 扩展上下文失效横幅 */
+#cxp-panel .cxp-stale {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #ffd0d0;
+  background: rgba(255, 90, 90, 0.14);
+  border: 1px solid rgba(255, 90, 90, 0.45);
+  border-radius: 8px;
+}
+
+#cxp-panel .cxp-stale-text { flex: 1; min-width: 0; word-break: break-all; }
+
+#cxp-panel .cxp-stale-btn {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 10.5px;
+  padding: 3px 8px;
+  color: #fff;
+  background: rgba(255, 90, 90, 0.35);
+  border: 1px solid rgba(255, 90, 90, 0.6);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+#cxp-panel .cxp-stale-btn:hover { background: rgba(255, 90, 90, 0.55); }

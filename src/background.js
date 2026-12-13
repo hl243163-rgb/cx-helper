@@ -27,8 +27,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'cx_open_options') {
-    try { chrome.runtime.openOptionsPage(); } catch (_) {}
-    sendResponse({ ok: true });
+    openOptionsWithFallback()
+      .then((ok) => sendResponse({ ok: ok }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -80,6 +81,19 @@ const fetchWithRetry = async (url, options, timeoutMs, retries) => {
   }
   return { error: (lastErr && lastErr.message) || '请求失败' };
 };
+
+/* ---------------- 打开设置页 ---------------- */
+async function openOptionsWithFallback() {
+  try {
+    await chrome.runtime.openOptionsPage();
+    return true;
+  } catch (_) {}
+  try {
+    await chrome.tabs.create({ url: chrome.runtime.getURL('src/popup/popup.html') });
+    return true;
+  } catch (_) {}
+  return false;
+}
 
 /* ---------------- AI 代答 ---------------- */
 const SYSTEM_PROMPT = [

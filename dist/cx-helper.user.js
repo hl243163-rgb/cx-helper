@@ -5,7 +5,7 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.4.2
+// @version      1.4.3
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
@@ -20,7 +20,7 @@
   window.__cxHelperUserscript = true;
 
   /* 注入面板样式 */
-  var __css = "/* CX Helper · 悬浮控制面板样式 */\n#cxp-panel {\n  position: fixed;\n  right: 18px;\n  bottom: 18px;\n  z-index: 2147483000;\n  width: 306px;\n  font: 12px/1.5 -apple-system, \"Segoe UI\", \"Microsoft YaHei\", sans-serif;\n  color: #e8eef7;\n  background: rgba(18, 22, 30, 0.94);\n  border: 1px solid rgba(96, 168, 255, 0.28);\n  border-radius: 12px;\n  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);\n  backdrop-filter: blur(10px);\n  overflow: hidden;\n  user-select: none;\n}\n\n#cxp-panel.min .cxp-body { display: none; }\n\n#cxp-panel .cxp-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 8px 10px;\n  cursor: move;\n  background: linear-gradient(90deg, rgba(56, 122, 255, 0.26), rgba(56, 122, 255, 0.04));\n}\n\n#cxp-panel .cxp-dot {\n  width: 7px; height: 7px; border-radius: 50%;\n  background: #46d17f; box-shadow: 0 0 8px #46d17f;\n}\n\n#cxp-panel .cxp-title { font-weight: 600; letter-spacing: .3px; }\n\n#cxp-panel .cxp-kind {\n  padding: 1px 6px;\n  border-radius: 6px;\n  background: rgba(86, 156, 255, 0.18);\n  color: #8fc0ff;\n  font-size: 11px;\n}\n\n#cxp-panel .cxp-spacer { flex: 1; }\n\n#cxp-panel button {\n  font: inherit;\n  color: #cfe0f7;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  border-radius: 7px;\n  padding: 3px 8px;\n  cursor: pointer;\n  transition: background .15s, border-color .15s;\n}\n\n#cxp-panel button:hover {\n  background: rgba(86, 156, 255, 0.24);\n  border-color: rgba(86, 156, 255, 0.5);\n}\n\n#cxp-panel .cxp-body { padding: 8px 10px 10px; }\n\n#cxp-panel .cxp-status {\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: #a9bcd4;\n  margin-bottom: 7px;\n  min-height: 17px;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  word-break: break-all;\n}\n\n#cxp-panel .cxp-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }\n\n#cxp-panel .cxp-chip {\n  padding: 2px 8px;\n  border-radius: 20px;\n  font-size: 11px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  color: #9fb3cc;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-chip.on {\n  background: rgba(70, 209, 127, 0.16);\n  border-color: rgba(70, 209, 127, 0.5);\n  color: #7ee6a8;\n}\n\n#cxp-panel .cxp-speed { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }\n#cxp-panel .cxp-speed input[type=\"range\"] { flex: 1; accent-color: #4f9dff; }\n#cxp-panel .cxp-speed b { color: #8fc0ff; min-width: 36px; text-align: right; }\n\n#cxp-panel .cxp-log {\n  height: 108px;\n  overflow-y: auto;\n  padding: 6px 7px 4px;\n  font-size: 11px;\n  line-height: 1.55;\n  color: #9db2cc;\n  background: rgba(0, 0, 0, 0.34);\n  border-radius: 8px;\n  border: 1px solid rgba(255, 255, 255, 0.06);\n  user-select: text;\n}\n\n#cxp-panel .cxp-log div { white-space: pre-wrap; word-break: break-all; }\n#cxp-panel .cxp-log .warn { color: #ffcf6b; }\n#cxp-panel .cxp-log .error { color: #ff8a8a; }\n#cxp-panel .cxp-log .time { color: #5b7191; margin-right: 4px; }\n\n#cxp-panel .cxp-foot {\n  display: grid;\n  grid-template-columns: 1fr 1fr 1fr;\n  gap: 6px;\n  margin-top: 8px;\n}\n\n#cxp-panel .cxp-foot button { padding: 4px 4px; font-size: 11px; }\n#cxp-panel .cxp-foot button.danger {\n  background: rgba(255, 90, 90, 0.18);\n  border-color: rgba(255, 90, 90, 0.45);\n  color: #ffb3b3;\n}\n\n/* 考试复核清单 */\n#cxp-panel .cxp-review {\n  margin-bottom: 8px;\n  padding: 6px 8px;\n  max-height: 112px;\n  overflow-y: auto;\n  font-size: 11px;\n  line-height: 1.5;\n  color: #ffc9c9;\n  background: rgba(255, 90, 90, 0.09);\n  border: 1px solid rgba(255, 90, 90, 0.3);\n  border-radius: 8px;\n}\n\n#cxp-panel .cxp-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  font-weight: 600;\n  color: #ff9a9a;\n  margin-bottom: 4px;\n}\n\n#cxp-panel .cxp-review-title {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n#cxp-panel .cxp-review-tools { display: flex; gap: 4px; flex: 0 0 auto; }\n\n#cxp-panel .cxp-review-tools .mini {\n  font: inherit;\n  font-size: 10.5px;\n  line-height: 1;\n  padding: 3px 6px;\n  color: #ffd7d7;\n  background: rgba(255, 255, 255, 0.08);\n  border: 1px solid rgba(255, 255, 255, 0.16);\n  border-radius: 6px;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-review-tools .mini:hover { background: rgba(255, 255, 255, 0.16); }\n#cxp-panel .cxp-review-tools .mini.on {\n  background: rgba(255, 159, 67, 0.22);\n  border-color: rgba(255, 159, 67, 0.5);\n  color: #ffd8a8;\n}\n\n#cxp-panel .cxp-review-item {\n  padding: 2px 0;\n  cursor: pointer;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n#cxp-panel .cxp-review-item:hover { color: #fff; text-decoration: underline; }\n\n#cxp-panel .cxp-review-more { color: #d99b9b; padding-top: 2px; }\n\n/* 品牌标记 */\n#cxp-panel .cxp-by {\n  font-size: 10px;\n  letter-spacing: .4px;\n  color: #6f88a8;\n  padding: 1px 5px;\n  border-radius: 5px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.08);\n}\n";
+  var __css = "/* CX Helper · 悬浮控制面板样式 */\n#cxp-panel {\n  position: fixed;\n  right: 18px;\n  bottom: 18px;\n  z-index: 2147483000;\n  width: 306px;\n  font: 12px/1.5 -apple-system, \"Segoe UI\", \"Microsoft YaHei\", sans-serif;\n  color: #e8eef7;\n  background: rgba(18, 22, 30, 0.94);\n  border: 1px solid rgba(96, 168, 255, 0.28);\n  border-radius: 12px;\n  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);\n  backdrop-filter: blur(10px);\n  overflow: hidden;\n  user-select: none;\n}\n\n#cxp-panel.min .cxp-body { display: none; }\n\n#cxp-panel .cxp-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 8px 10px;\n  cursor: move;\n  background: linear-gradient(90deg, rgba(56, 122, 255, 0.26), rgba(56, 122, 255, 0.04));\n}\n\n#cxp-panel .cxp-dot {\n  width: 7px; height: 7px; border-radius: 50%;\n  background: #46d17f; box-shadow: 0 0 8px #46d17f;\n}\n\n#cxp-panel .cxp-title { font-weight: 600; letter-spacing: .3px; }\n\n#cxp-panel .cxp-kind {\n  padding: 1px 6px;\n  border-radius: 6px;\n  background: rgba(86, 156, 255, 0.18);\n  color: #8fc0ff;\n  font-size: 11px;\n}\n\n#cxp-panel .cxp-spacer { flex: 1; }\n\n#cxp-panel button {\n  font: inherit;\n  color: #cfe0f7;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  border-radius: 7px;\n  padding: 3px 8px;\n  cursor: pointer;\n  transition: background .15s, border-color .15s;\n}\n\n#cxp-panel button:hover {\n  background: rgba(86, 156, 255, 0.24);\n  border-color: rgba(86, 156, 255, 0.5);\n}\n\n#cxp-panel .cxp-body { padding: 8px 10px 10px; }\n\n#cxp-panel .cxp-status {\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: #a9bcd4;\n  margin-bottom: 7px;\n  min-height: 17px;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  word-break: break-all;\n}\n\n#cxp-panel .cxp-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }\n\n#cxp-panel .cxp-chip {\n  padding: 2px 8px;\n  border-radius: 20px;\n  font-size: 11px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  color: #9fb3cc;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-chip.on {\n  background: rgba(70, 209, 127, 0.16);\n  border-color: rgba(70, 209, 127, 0.5);\n  color: #7ee6a8;\n}\n\n#cxp-panel .cxp-speed { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }\n#cxp-panel .cxp-speed input[type=\"range\"] { flex: 1; accent-color: #4f9dff; }\n#cxp-panel .cxp-speed b { color: #8fc0ff; min-width: 36px; text-align: right; }\n\n#cxp-panel .cxp-log {\n  height: 108px;\n  overflow-y: auto;\n  padding: 6px 7px 4px;\n  font-size: 11px;\n  line-height: 1.55;\n  color: #9db2cc;\n  background: rgba(0, 0, 0, 0.34);\n  border-radius: 8px;\n  border: 1px solid rgba(255, 255, 255, 0.06);\n  user-select: text;\n}\n\n#cxp-panel .cxp-log div { white-space: pre-wrap; word-break: break-all; }\n#cxp-panel .cxp-log .warn { color: #ffcf6b; }\n#cxp-panel .cxp-log .error { color: #ff8a8a; }\n#cxp-panel .cxp-log .time { color: #5b7191; margin-right: 4px; }\n\n#cxp-panel .cxp-foot {\n  display: grid;\n  grid-template-columns: 1fr 1fr 1fr;\n  gap: 6px;\n  margin-top: 8px;\n}\n\n#cxp-panel .cxp-foot button { padding: 4px 4px; font-size: 11px; }\n#cxp-panel .cxp-foot button.danger {\n  background: rgba(255, 90, 90, 0.18);\n  border-color: rgba(255, 90, 90, 0.45);\n  color: #ffb3b3;\n}\n\n/* 考试复核清单 */\n#cxp-panel .cxp-review {\n  margin-bottom: 8px;\n  padding: 6px 8px;\n  max-height: 112px;\n  overflow-y: auto;\n  font-size: 11px;\n  line-height: 1.5;\n  color: #ffc9c9;\n  background: rgba(255, 90, 90, 0.09);\n  border: 1px solid rgba(255, 90, 90, 0.3);\n  border-radius: 8px;\n}\n\n#cxp-panel .cxp-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  font-weight: 600;\n  color: #ff9a9a;\n  margin-bottom: 4px;\n}\n\n#cxp-panel .cxp-review-title {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n#cxp-panel .cxp-review-tools { display: flex; gap: 4px; flex: 0 0 auto; }\n\n#cxp-panel .cxp-review-tools .mini {\n  font: inherit;\n  font-size: 10.5px;\n  line-height: 1;\n  padding: 3px 6px;\n  color: #ffd7d7;\n  background: rgba(255, 255, 255, 0.08);\n  border: 1px solid rgba(255, 255, 255, 0.16);\n  border-radius: 6px;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-review-tools .mini:hover { background: rgba(255, 255, 255, 0.16); }\n#cxp-panel .cxp-review-tools .mini.on {\n  background: rgba(255, 159, 67, 0.22);\n  border-color: rgba(255, 159, 67, 0.5);\n  color: #ffd8a8;\n}\n\n#cxp-panel .cxp-review-item {\n  padding: 2px 0;\n  cursor: pointer;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n#cxp-panel .cxp-review-item:hover { color: #fff; text-decoration: underline; }\n\n#cxp-panel .cxp-review-more { color: #d99b9b; padding-top: 2px; }\n\n/* 品牌标记 */\n#cxp-panel .cxp-by {\n  font-size: 10px;\n  letter-spacing: .4px;\n  color: #6f88a8;\n  padding: 1px 5px;\n  border-radius: 5px;\n  background: rgba(255, 255, 255, 0.06);\n  border: 1px solid rgba(255, 255, 255, 0.08);\n}\n\n/* 扩展上下文失效横幅 */\n#cxp-panel .cxp-stale {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 8px;\n  padding: 6px 8px;\n  font-size: 11px;\n  line-height: 1.4;\n  color: #ffd0d0;\n  background: rgba(255, 90, 90, 0.14);\n  border: 1px solid rgba(255, 90, 90, 0.45);\n  border-radius: 8px;\n}\n\n#cxp-panel .cxp-stale-text { flex: 1; min-width: 0; word-break: break-all; }\n\n#cxp-panel .cxp-stale-btn {\n  flex: 0 0 auto;\n  font: inherit;\n  font-size: 10.5px;\n  padding: 3px 8px;\n  color: #fff;\n  background: rgba(255, 90, 90, 0.35);\n  border: 1px solid rgba(255, 90, 90, 0.6);\n  border-radius: 6px;\n  cursor: pointer;\n}\n\n#cxp-panel .cxp-stale-btn:hover { background: rgba(255, 90, 90, 0.55); }\n";
   var __style = document.createElement('style');
   __style.id = 'cxp-style';
   __style.textContent = __css;
@@ -34,10 +34,17 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.4.2';
+  CXP.VERSION = '1.4.3';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
+
+  /* 扩展身份在脚本加载时就记住：之后即使扩展被 reload 导致上下文失效，
+     extId 仍然可用，用来拼 chrome-extension:// 地址开设置页。 */
+  CXP.hasExt = (() => {
+    try { return !!(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id); } catch (_) { return false; }
+  })();
+  CXP.extId = CXP.hasExt ? (() => { try { return chrome.runtime.id; } catch (_) { return ''; } })() : '';
 
   /* ---------------- 日志 ---------------- */
   const isTop = () => {
@@ -218,12 +225,58 @@
   CXP.send = (msg) => new Promise((resolve) => {
     try {
       if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-        chrome.runtime.sendMessage(msg, (res) => { void chrome.runtime.lastError; resolve(res || null); });
+        chrome.runtime.sendMessage(msg, (res) => {
+          const err = chrome.runtime.lastError;
+          if (err) CXP.markStale(String(err.message || err));
+          resolve(res || null);
+        });
         return;
       }
-    } catch (_) {}
+    } catch (e) {
+      // 扩展被 reload/更新后，本页的 chrome.* 会抛 "Extension context invalidated"
+      CXP.markStale(String((e && e.message) || e));
+    }
     resolve(null);
   });
+
+  /* ---------------- 扩展上下文健康度 ---------------- */
+  CXP.health = { stale: false, reason: '' };
+
+  CXP.markStale = (reason) => {
+    if (CXP.health.stale) return;
+    CXP.health = { stale: true, reason: reason || '扩展上下文已失效' };
+    CXP.log('扩展上下文失效：' + CXP.health.reason + '。请按 F5 刷新本页', 'error');
+  };
+
+  /**
+   * 检查本页的扩展上下文是否还有效。
+   * 失效（插件被 reload/更新）时返回 stale=true，界面据此提示刷新。
+   */
+  CXP.ensureFresh = () => {
+    if (!CXP.hasExt) return { stale: false, reason: '' };
+    try {
+      const manifest = chrome.runtime.getManifest();
+      if (manifest && manifest.version && manifest.version !== CXP.VERSION) {
+        return {
+          stale: true,
+          reason: '插件已升级到 v' + manifest.version + '，本页仍运行 v' + CXP.VERSION
+        };
+      }
+      return { stale: false, reason: '' };
+    } catch (e) {
+      return { stale: true, reason: '扩展上下文已失效（插件被重新加载或更新）' };
+    }
+  };
+
+  /** 设置页地址：优先 chrome.runtime.getURL，失效后退到加载时记住的 extId */
+  CXP.settingsUrl = () => {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
+        return chrome.runtime.getURL('src/popup/popup.html');
+      }
+    } catch (_) {}
+    return CXP.extId ? 'chrome-extension://' + CXP.extId + '/src/popup/popup.html' : '';
+  };
 
   /* ---------------- 跨 frame 广播 ---------------- */
   CXP.broadcast = (msg) => {
@@ -2733,6 +2786,68 @@
     }
   };
 
+  /* ---------------- 扩展上下文失效提示 ---------------- */
+  const STALE_ID = 'cxp-stale';
+
+  const showStale = (reason) => {
+    if (!P.root) return;
+    let box = P.root.querySelector('#' + STALE_ID);
+    if (!box) {
+      box = mk('div', 'cxp-stale');
+      box.id = STALE_ID;
+      const text = mk('span', 'cxp-stale-text');
+      const btn = mk('button', 'cxp-stale-btn', '刷新页面');
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        location.reload();
+      });
+      box.appendChild(text);
+      box.appendChild(btn);
+      const body = P.root.querySelector('.cxp-body');
+      body.insertBefore(box, P.statusEl);
+    }
+    const text = box.querySelector('.cxp-stale-text');
+    if (text) text.textContent = reason + '；点右侧刷新后即可正常使用';
+    box.style.display = '';
+    P.staleShown = true;
+  };
+
+  const hideStale = () => {
+    if (!P.root) return;
+    const box = P.root.querySelector('#' + STALE_ID);
+    if (box) box.style.display = 'none';
+    P.staleShown = false;
+  };
+
+  /* ---------------- 打开设置页：优先直接开标签页，不依赖后台 ---------------- */
+  const openSettings = () => {
+    CXP.log('正在打开设置页…');
+    const url = CXP.settingsUrl();
+    if (!url) {
+      CXP.log('拿不到扩展地址：可能已被卸载，或当前是 userscript 模式', 'error');
+      return;
+    }
+
+    // 同步 window.open 能保住用户手势，也不会被 service worker 未唤醒拖住
+    let win = null;
+    try { win = window.open(url, '_blank'); } catch (_) {}
+    if (win) {
+      CXP.log('设置页已在新标签页打开');
+      return;
+    }
+
+    // 被弹窗拦截时再交给后台
+    CXP.send({ type: 'cx_open_options' }).then((res) => {
+      if (res && res.ok) {
+        CXP.log('设置页已通过后台打开');
+        return;
+      }
+      const fresh = CXP.ensureFresh();
+      if (fresh.stale) showStale(fresh.reason);
+      CXP.log('设置页打不开。手动方式：扩展图标 → 右键 →「选项」；或把下面地址粘到地址栏：' + url, 'error');
+    });
+  };
+
   const refreshStatus = () => {
     if (!P.statusEl) return;
 
@@ -2766,6 +2881,10 @@
 
     P.statusEl.textContent = text;
     renderReview();
+
+    const fresh = CXP.ensureFresh();
+    if (fresh.stale) showStale(fresh.reason);
+    else if (P.staleShown) hideStale();
   };
 
   /* ---------------- 批量采集按钮 ---------------- */
@@ -2841,7 +2960,7 @@
       root.classList.toggle('min');
     });
 
-    root.querySelector('#cxp-open').addEventListener('click', () => CXP.send({ type: 'cx_open_options' }));
+    root.querySelector('#cxp-open').addEventListener('click', openSettings);
 
     root.querySelector('#cxp-solve').addEventListener('click', () => {
       /* 题目可能在任何一层 iframe，广播给所有 frame，由持有题目的那个执行 */
@@ -2914,6 +3033,11 @@
 
     CXP.log('面板已挂载（Alt+X 显隐）');
   };
+
+  /* 供预览与自检使用 */
+  P.showStale = showStale;
+  P.hideStale = hideStale;
+  P.openSettings = openSettings;
 })();
 
 
