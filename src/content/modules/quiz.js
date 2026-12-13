@@ -1,18 +1,27 @@
-/* CX Helper · 测验/作业模块：两遍求解（题库+外部接口 → AI 批量）→ 自动勾选/填空 → 提交 */
+/* CX Helper · 测验/作业模块
+   核心思路：
+   - 不再"一次性把所有题解完"，而是每轮只处理**当前仍未作答**的题（DOM 真实状态），
+     因此题库没命中的、晚渲染出来的、用户手动补了一半的，都能在下一轮被接上；
+   - 提交判定看 DOM 里是否真的每题都填了，而不是我们自己的记账；
+   - 提交会验证结果，失败下次 tick 自动重试，最多 3 次。 */
 (() => {
   const CXP = window.CXP;
   if (CXP.__quizReady) return;
   CXP.__quizReady = true;
 
-  const Q = (CXP.quiz = { running: false, done: false, total: 0, answered: 0, exam: false });
+  const Q = (CXP.quiz = {
+    running: false,
+    submitted: false,
+    submitting: false,
+    submitAttempts: 0,
+    lastPassAt: 0,
+    total: 0,
+    answered: 0,
+    exam: false
+  });
 
-  /** 考试页判定：URL 特征 + 页面特征（“交卷”按钮是作业页没有的） */
-  const isExamPage = () => {
-    if (/\/exam\/test|\/mooc2\/exam|\/exam-ans\/exam|\/exam\/start/i.test(location.href)) return true;
-    if (CXP.pickVisible(['#examTitle', '.examTitle', '.exam-timer', '#examTime', '.examPaper', '.exam-paper', '#examPaper'])) return true;
-    const txt = CXP.text(document.body).slice(0, 800);
-    return /交卷/.test(txt) && !!CXP.q('.questionLi, .TiMu');
-  };
+  const PASS_INTERVAL = 6000;   // 两次扫描的最小间隔
+  const MAX_SUBMIT_ATTEMPTS = 3;
 
   const Q_SELECTORS = [
     '.questionLi',
@@ -30,6 +39,7 @@
     return [];
   };
 
+  /* ---------------- 题干 / 题型 ---------------- */
   const readTitle = (li) => {
     const el = CXP.q('.Zy_TItle, .mark_name, .timu, h3', li);
     return CXP.text(el) || CXP.text(li).slice(0, 300);
@@ -112,7 +122,6 @@
     return /(^|\s)(active|on|selected|checked|cur|current)(\s|$)/i.test(cls);
   };
 
-  /** 先点整行（div 皮肤），再兜底点 input，最后强制 checked + 派发事件 */
   const selectOption = (opt) => {
     if (isChosen(opt)) return true;
     const targets = [opt.el, opt.input].filter(Boolean);
@@ -131,9 +140,11 @@
     return false;
   };
 
+  const blankInputs = (li) => CXP.qa('input[type=text], input:not([type]), textarea', li)
+    .filter((el) => !el.disabled && el.type !== 'hidden' && CXP.isVisible(el));
+
   const fillBlanks = (li, answer) => {
-    const blanks = CXP.qa('input[type=text], input:not([type]), textarea', li)
-      .filter((el) => !el.disabled && el.type !== 'hidden' && CXP.isVisible(el));
+    const blanks = blankInputs(li);
     if (!blanks.length) return false;
 
     const parts = String(answer).split(/[|｜;；\n]+/).map((s) => s.trim()).filter(Boolean);
@@ -148,10 +159,10 @@
     return true;
   };
 
+  /* ---------------- 答案映射 ---------------- */
   const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE'];
   const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE'];
 
-  /** 去掉选项前缀的 "A、" / "A." / "A）" */
   const stripLetter = (t) => String(t || '').replace(/^\s*[A-Ha-h]\s*[、.．)）:：]?\s*/, '');
 
   const mapAnswer = (opts, answer, type) => {
@@ -160,16 +171,13 @@
 
     const compact = raw.toUpperCase().replace(/[\s,，、;；]+/g, '');
 
-    /* 1. 选项字母 */
     if (/^[A-H]{1,8}$/.test(compact)) {
       const byLetter = compact.split('').map((ch) => opts.find((o) => o.letter === ch)).filter(Boolean);
       if (byLetter.length === compact.length) return byLetter;
-      /* 字母对不上（皮肤没渲染字母）→ 按 A=0, B=1 位置兜底 */
       const byIndex = compact.split('').map((ch) => opts[ch.charCodeAt(0) - 65]).filter(Boolean);
       if (byIndex.length) return byIndex;
     }
 
-    /* 2. 判断题 */
     const up = raw.toUpperCase();
     if (type === '判断' || JUDGE_TRUE.indexOf(up) >= 0 || JUDGE_FALSE.indexOf(up) >= 0) {
       const wantTrue = JUDGE_TRUE.indexOf(up) >= 0;
@@ -182,7 +190,6 @@
       return opts.length ? [opts[wantTrue ? 0 : Math.min(1, opts.length - 1)]] : [];
     }
 
-    /* 3. 文本匹配（带前缀剥离 + 双向包含） */
     const target = CXP.norm(raw);
     if (!target) return [];
     let hit = opts.find((o) => CXP.norm(stripLetter(o.text)) === target);
@@ -201,12 +208,11 @@
     return hit ? [hit] : [];
   };
 
-  /** 解析单题，供批量求解与二次应用共用 */
+  /* ---------------- 解析与应用 ---------------- */
   Q.parse = (li) => {
     const rawTitle = readTitle(li);
     let title = CXP.cleanTitle(rawTitle);
 
-    /* 题干把选项也吞进来时（新版部分皮肤），在第一个 " A、" 处截断 */
     if (title.length > 80) {
       const cut = title.search(/\s[A-H][、.．)）]\s*\S/);
       if (cut > 10) title = title.slice(0, cut).trim();
@@ -221,11 +227,10 @@
       type: type,
       opts: opts,
       optTexts: opts.map((o) => o.letter + '. ' + o.text),
-      hasBlank: CXP.qa('input[type=text], textarea', li).length > 0
+      hasBlank: blankInputs(li).length > 0
     };
   };
 
-  /** 把答案写进页面 */
   Q.apply = (p, answer) => {
     if (!p || !answer) return false;
 
@@ -255,79 +260,238 @@
     return true;
   };
 
-  Q.submit = async () => {
-    const bySel = CXP.pickVisible([
-      '#tempsave',
-      '#submitBtn',
-      '.submitBtn',
-      '.btnSubmit',
-      '.completeBtn',
-      '.Btn_blue',
-      '.tiJiao',
-      'a[onclick*="saveWork"]',
-      'a[onclick*="submit"]',
-      'input[value*="提交"]',
-      'input[value*="交卷"]',
-      'button[type=submit]'
-    ]);
-    let btn = bySel;
-    if (!btn) {
-      const byText = CXP.qa('a, button, input[type=button], div').filter(
-        (el) => CXP.isVisible(el) &&
-          /^(提交|提交作业|提交答案|保存并提交|交卷|确认提交|立即提交)$/.test(CXP.text(el))
-      );
-      btn = byText[0] || null;
-    }
-    if (!btn) { CXP.log('未找到提交按钮，可能需手动提交', 'warn'); return false; }
+  /* ---------------- 真实作答状态（唯一可信来源） ---------------- */
+  const isAnswered = (li) => {
+    const inputs = CXP.qa('input[type=radio], input[type=checkbox]', li).filter((el) => !el.disabled);
+    if (inputs.length) return inputs.some((el) => el.checked);
 
+    const blocks = readOptions(li);
+    if (blocks.length) return blocks.some(isChosen);
+
+    const blanks = blankInputs(li);
+    if (blanks.length) return blanks.every((el) => String(el.value || '').trim().length > 0);
+
+    return false;
+  };
+
+  /**
+   * 以 DOM 为准统计作答情况。
+   * @returns {{total:number, answered:number, unanswered:number[]}} unanswered 是 1 基题号
+   */
+  Q.progress = () => {
+    const list = findQuestions();
+    let answered = 0;
+    const unanswered = [];
+    list.forEach((li, i) => {
+      if (isAnswered(li)) answered++;
+      else unanswered.push(i + 1);
+    });
+    return { total: list.length, answered: answered, unanswered: unanswered };
+  };
+
+  /* ---------------- 提交 ---------------- */
+  const SUBMIT_SELECTORS = [
+    '#tempsave',
+    '#submitBtn',
+    '.submitBtn',
+    '.btnSubmit',
+    '.completeBtn',
+    '.Btn_blue',
+    '.tiJiao',
+    '#submit',
+    'a[onclick*="saveWork"]',
+    'a[onclick*="submit"]',
+    'input[value*="提交"]',
+    'input[value*="交卷"]',
+    'button[type=submit]'
+  ];
+
+  const SUBMIT_TEXT = /^(提交|提交作业|提交答案|保存并提交|交卷|确认提交|立即提交|提交试卷)$/;
+
+  const findSubmitButton = () => {
+    const bySel = CXP.pickVisible(SUBMIT_SELECTORS);
+    if (bySel) return bySel;
+
+    const byText = CXP.qa('a, button, input[type=button], div, span').filter(
+      (el) => CXP.isVisible(el) && SUBMIT_TEXT.test(CXP.text(el))
+    );
+    return byText[0] || null;
+  };
+
+  const SUBMITTED_TEXT = /(提交成功|已提交|作业已交|已交卷|答卷已提交|本次作业已完成|答题已完成|查看结果)/;
+
+  const looksSubmitted = () => {
+    const body = document.body;
+    if (!body) return false;
+    const text = CXP.text(body).slice(0, 6000);
+    if (SUBMITTED_TEXT.test(text)) return true;
+    return false;
+  };
+
+  Q.submit = async () => {
+    if (looksSubmitted()) {
+      CXP.log('页面已显示提交成功的状态，不再重复点击');
+      return true;
+    }
+
+    const btn = findSubmitButton();
+    if (!btn) {
+      CXP.log('未找到提交按钮，可能需手动提交', 'warn');
+      return false;
+    }
+
+    try { btn.scrollIntoView({ block: 'center' }); } catch (_) {}
     btn.click();
     await CXP.sleep(1000);
     await CXP.clickConfirm();
-    CXP.log('已点击提交并处理确认弹窗');
-    return true;
+    await CXP.sleep(1200);
+
+    if (looksSubmitted()) {
+      CXP.log('已点击提交，页面显示提交成功');
+      return true;
+    }
+
+    // 有些皮肤第一次点击只弹出确认框，确认按钮文案不在默认正则里
+    await CXP.clickConfirm(/^(确定|确认|是|好的|提交|交卷)$/);
+    await CXP.sleep(900);
+
+    if (looksSubmitted()) {
+      CXP.log('二次确认后提交成功');
+      return true;
+    }
+
+    CXP.log('点击提交后没检测到成功标记：可能还有必填项、或有未处理的确认弹窗', 'warn');
+    return false;
   };
 
-  /** 面板「立即提交」：不看自动提交开关，直接点提交 */
   Q.submitNow = async () => {
-    if (!findQuestions().length) return false;  // 本 frame 没有题目就静默退出（广播会打到所有 frame）
+    if (!findQuestions().length && !Q.total) return false;
     CXP.log('手动触发提交…');
+    Q.submitAttempts = 0;
     const ok = await Q.submit();
-    if (!ok) CXP.log('本页没找到提交/交卷按钮，可能是纯练习页', 'warn');
+    if (ok) Q.submitted = true;
     return ok;
   };
 
-  /** 暴露给自检用 */
-  Q.mapAnswer = mapAnswer;
-  Q.readOptionsOf = (li) => readOptions(li);
+  /* ---------------- 提交策略：等待 + 门槛 + 重试 ---------------- */
+  const planSubmit = async (exam, progress, pendingList) => {
+    if (exam) {
+      CXP.toTop({
+        type: 'status',
+        key: 'exam',
+        value: { total: progress.total, answered: progress.answered, pending: (pendingList || []).slice(0, 40) }
+      });
+      if (CXP.cfg.exam.guard) {
+        if (!Q.examNotified) {
+          CXP.log('考试守卫生效：已拦截自动提交，请核对清单后手动交卷', 'warn');
+          Q.examNotified = true;
+        }
+        return false;
+      }
+    }
 
+    if (!CXP.cfg.quiz.autoSubmit) return false;
+    if (Q.submitted) return false;
+
+    let state = progress;
+
+    // 有未答题但还有余地：等一会儿，允许晚渲染/手动补答
+    const waitSeconds = Math.max(0, Number(CXP.cfg.quiz.submitWaitSeconds) || 0);
+    if (state.unanswered.length && waitSeconds) {
+      if (!Q.waitingSubmit) {
+        CXP.log('还有 ' + state.unanswered.length + ' 题没填，最多等 ' + waitSeconds +
+          ' 秒（可在面板手动补答）');
+        Q.waitingSubmit = true;
+      }
+      const deadline = Date.now() + waitSeconds * 1000;
+      while (Date.now() < deadline) {
+        await CXP.sleep(1500);
+        state = Q.progress();
+        if (!state.unanswered.length) break;
+      }
+      Q.waitingSubmit = false;
+      Q.total = state.total;
+      Q.answered = state.answered;
+    }
+
+    if (state.unanswered.length && CXP.cfg.quiz.submitOnlyWhenSolved && !CXP.cfg.quiz.submitAnyway) {
+      const head = state.unanswered.slice(0, 8).join('、');
+      CXP.log('仍有 ' + state.unanswered.length + ' 题未作答（第 ' + head + ' 题），保留手动提交；' +
+        '要强制提交请打开「即使有未答题目也提交」', 'warn');
+      return false;
+    }
+
+    if (Q.submitting) return false;
+    if (Q.submitAttempts >= MAX_SUBMIT_ATTEMPTS) return false;
+
+    Q.submitting = true;
+    try {
+      await CXP.sleep(Number(CXP.cfg.quiz.submitDelayMs) || 1200);
+      const ok = await Q.submit();
+      if (ok) {
+        Q.submitted = true;
+        CXP.log('已提交，停止后续自动作答');
+        return true;
+      }
+      Q.submitAttempts += 1;
+      CXP.log('提交未成功（第 ' + Q.submitAttempts + '/' + MAX_SUBMIT_ATTEMPTS + ' 次），稍后重试', 'warn');
+      return false;
+    } finally {
+      Q.submitting = false;
+    }
+  };
+
+  /* ---------------- 考试页判定 ---------------- */
+  const isExamPage = () => {
+    if (/\/exam\/test|\/mooc2\/exam|\/exam-ans\/exam|\/exam\/start/i.test(location.href)) return true;
+    if (CXP.pickVisible(['#examTitle', '.examTitle', '.exam-timer', '#examTime', '.examPaper', '.exam-paper', '#examPaper'])) return true;
+    const txt = CXP.text(document.body).slice(0, 800);
+    return /交卷/.test(txt) && !!CXP.q('.questionLi, .TiMu');
+  };
+
+  /* ---------------- 主循环 ---------------- */
   Q.tick = async () => {
     if (!CXP.cfg || !CXP.cfg.enabled) return;
     if (!CXP.cfg.quiz.autoAnswer) return;
-    if (Q.done || Q.running) return;
+    if (Q.running || Q.submitted) return;
 
     const list = findQuestions();
     if (!list.length) return;
-    if (!CXP.cooldown('quiz-start', 6000)) return;
-
-    Q.running = true;
-    Q.total = list.length;
-    Q.answered = 0;
+    if (Date.now() - (Q.lastPassAt || 0) < PASS_INTERVAL) return;
+    Q.lastPassAt = Date.now();
 
     const exam = isExamPage();
     Q.exam = exam;
-
     if (exam && !CXP.cfg.exam.autoAnswer) {
-      CXP.log('考试页：按设置为只提示不作答，共 ' + Q.total + ' 题', 'warn');
-      Q.running = false;
-      Q.done = true;
+      if (!Q.examNotified) {
+        CXP.log('考试页：按设置为只提示不作答，共 ' + list.length + ' 题', 'warn');
+        Q.examNotified = true;
+      }
       return;
     }
 
-    CXP.log((exam ? '检测到【考试】页面' : '检测到测验页面') + '，共 ' + Q.total + ' 题，开始两遍求解');
-
+    Q.running = true;
     try {
-      const parsed = list.map(Q.parse).filter((p) => p.title);
+      const before = Q.progress();
+      Q.total = before.total;
+      Q.answered = before.answered;
 
+      if (!before.unanswered.length) {
+        CXP.log('全部 ' + before.total + ' 题已作答，检查提交');
+        await planSubmit(exam, before, []);
+        return;
+      }
+
+      if (!Q.announced) {
+        CXP.log((exam ? '检测到【考试】页面' : '检测到测验页面') + '，共 ' + before.total + ' 题' +
+          (before.answered ? '（已有 ' + before.answered + ' 题作答）' : '') + '，开始求解');
+        Q.announced = true;
+      } else {
+        CXP.log('继续处理剩余 ' + before.unanswered.length + ' 题');
+      }
+
+      const todo = before.unanswered.map((n) => list[n - 1]).filter(Boolean);
+      const parsed = todo.map(Q.parse).filter((p) => p.title);
       const items = parsed.map((p, i) => ({
         idx: i,
         question: p.title,
@@ -341,17 +505,18 @@
       for (let i = 0; i < parsed.length; i++) {
         const p = parsed[i];
         const a = answers.get(i);
+        const number = before.unanswered[i] || (i + 1);
 
         if (!a || !a.answer) {
-          CXP.log('[跳过] 三通道均未解出：' + p.title.slice(0, 30), 'warn');
-          pending.push({ i: i + 1, title: p.title.slice(0, 60) });
+          CXP.log('[' + number + '] 三通道均未解出：' + p.title.slice(0, 30), 'warn');
+          pending.push({ i: number, title: p.title.slice(0, 60) });
           await CXP.bank.markPending(p.title, p.optTexts, p.type);
           continue;
         }
 
         if (p.type === '简答') {
-          CXP.log('[简答] 已获取参考文本，需人工确认：' + p.title.slice(0, 24), 'warn');
-          pending.push({ i: i + 1, title: p.title.slice(0, 60) });
+          CXP.log('[' + number + '] 简答已取到参考文本，需人工确认：' + p.title.slice(0, 24), 'warn');
+          pending.push({ i: number, title: p.title.slice(0, 60) });
           continue;
         }
 
@@ -359,43 +524,34 @@
         try { ok = Q.apply(p, a.answer); } catch (_) {}
 
         if (ok) {
-          Q.answered++;
           CXP.log('[' + a.source + '] ' + p.title.slice(0, 24) + '… → ' + a.answer);
         } else {
-          CXP.log('[未写入] 答案与选项不匹配：' + a.answer, 'warn');
-          pending.push({ i: i + 1, title: p.title.slice(0, 60) });
+          CXP.log('[' + number + '] 答案写入失败：' + a.answer, 'warn');
+          pending.push({ i: number, title: p.title.slice(0, 60) });
         }
-        await CXP.sleep(160);
+        await CXP.sleep(150);
       }
 
-      CXP.log('作答结束：' + Q.answered + '/' + Q.total + ' · ' + CXP.solver.summary());
+      const after = Q.progress();
+      Q.total = after.total;
+      Q.answered = after.answered;
+      CXP.log('本轮结束：' + after.answered + '/' + after.total + ' · ' + CXP.solver.summary());
 
-      if (exam) {
-        CXP.toTop({
-          type: 'status',
-          key: 'exam',
-          value: { total: Q.total, answered: Q.answered, pending: pending.slice(0, 40) }
-        });
-      }
-
-      if (exam && CXP.cfg.exam.guard) {
-        CXP.log('考试守卫生效：已拦截自动提交，请核对下方清单后手动交卷', 'warn');
-      } else if (CXP.cfg.quiz.autoSubmit) {
-        const gate = CXP.cfg.quiz.submitOnlyWhenSolved && !CXP.cfg.quiz.submitAnyway && Q.answered < Q.total;
-        if (gate) {
-          CXP.log('尚有未作答题目，按设置保留手动提交（可关掉「有未答题目时不提交」）', 'warn');
-        } else {
-          await CXP.sleep(Number(CXP.cfg.quiz.submitDelayMs) || 1200);
-          await Q.submit();
-        }
-      }
+      await planSubmit(exam, after, pending);
     } finally {
       Q.running = false;
-      Q.done = true;
     }
   };
 
-  /** 复核清单点一下，滚到对应题目并高亮 */
+  Q.runNow = () => {
+    Q.submitted = false;
+    Q.submitAttempts = 0;
+    Q.lastPassAt = 0;
+    Q.announced = false;
+    Q.tick();
+  };
+
+  /* ---------------- 复核定位 / 标黄 ---------------- */
   Q.scrollTo = (idx) => {
     const list = findQuestions();
     const li = list[Number(idx) - 1] || list[Number(idx)];
@@ -411,7 +567,6 @@
     return true;
   };
 
-  /** 把整批题号（1 基）一次性标黄，肉眼扫一遍哪里还空着 */
   Q.markAll = (indices) => {
     const list = findQuestions();
     const set = new Set((indices || []).map((n) => Number(n)));
@@ -424,7 +579,7 @@
         li.style.background = 'rgba(255, 159, 67, 0.06)';
         n++;
       } catch (_) {}
-      if (!li.dataset.cxpMarked) li.dataset.cxpMarked = '1';
+      li.dataset.cxpMarked = '1';
     });
     return n;
   };
@@ -443,12 +598,10 @@
     return n;
   };
 
+  /* 供自检与外部使用 */
   Q.isExam = isExamPage;
-
-  /** 面板手动触发 */
-  Q.runNow = () => {
-    Q.done = false;
-    Q.running = false;
-    Q.tick();
-  };
+  Q.mapAnswer = mapAnswer;
+  Q.readOptionsOf = (li) => readOptions(li);
+  Q.isAnsweredOf = isAnswered;
+  Q.findSubmitButton = findSubmitButton;
 })();

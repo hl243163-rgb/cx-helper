@@ -16,7 +16,9 @@
     nav: {
       autoNext: true,        // 视频结束自动下一节
       delayMs: 6000,         // 两次自动切换的最小间隔
-      maxPerHour: 60         // 每小时最多切换章节数
+      maxPerHour: 60,        // 最近一小时内最多切换多少次
+      maxRetries: 4,         // 单次切换失败后的重试次数
+      retryDelayMs: 5000     // 重试间隔
     },
 
     quiz: {
@@ -24,7 +26,8 @@
       autoSubmit: true,          // 答完自动提交
       submitDelayMs: 1200,       // 提交前等待
       submitOnlyWhenSolved: true,// 有未答题目时不自动提交
-      submitAnyway: false        // 例外：即使有未答题目也提交（覆盖上一条）
+      submitAnyway: false,       // 例外：即使有未答题目也提交（覆盖上一条）
+      submitWaitSeconds: 20      // 还有未答题时最多等多少秒，等不到再决定提不提交
     },
 
     /* 考试页：默认只作答不提交，强制人工复核 */

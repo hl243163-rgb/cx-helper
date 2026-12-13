@@ -5,8 +5,8 @@
   const PATH_IDS = [
     'enabled',
     'video.autoPlay', 'video.muted', 'video.speed', 'video.skipIntroSec', 'video.quizAuto', 'video.guessOnMiss',
-    'nav.autoNext', 'nav.delayMs',
-    'quiz.autoAnswer', 'quiz.autoSubmit', 'quiz.submitOnlyWhenSolved', 'quiz.submitAnyway',
+    'nav.autoNext', 'nav.delayMs', 'nav.maxRetries', 'nav.retryDelayMs',
+    'quiz.autoAnswer', 'quiz.autoSubmit', 'quiz.submitOnlyWhenSolved', 'quiz.submitAnyway', 'quiz.submitWaitSeconds',
     'reader.autoScroll',
     'exam.guard', 'exam.autoAnswer',
     'ai.enabled', 'ai.provider', 'ai.baseUrl', 'ai.apiKey', 'ai.model', 'ai.batchSize',

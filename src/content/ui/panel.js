@@ -182,6 +182,9 @@
     const td = CXP.collector && CXP.collector.todo ? CXP.collector.todo.list.length : 0;
     if (td) text += ' · 待办 ' + td;
 
+    const navState = CXP.nav && CXP.nav.state ? CXP.nav.state() : null;
+    if (navState) text += ' · 下一节重试 ' + navState.attempts + '/' + navState.max;
+
     P.statusEl.textContent = text;
     renderReview();
   };

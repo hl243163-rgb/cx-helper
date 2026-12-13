@@ -47,6 +47,15 @@
     } catch (_) {}
   }, 2500);
 
+  /* 章节导航重试循环：2s 一次，只有存在待处理请求时才真正干活 */
+  setInterval(() => {
+    try {
+      if (!CXP.nav) return;
+      const p = CXP.nav.tick();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (_) {}
+  }, 2000);
+
   /* 顶层指令：切章、复核定位、批量标黄、答题/提交 */
   window.addEventListener('message', (e) => {
     const d = e.data;

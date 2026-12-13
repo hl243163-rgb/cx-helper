@@ -33,7 +33,7 @@
   const V = (CXP.video = {
     el: null,
     busy: false,
-    doneKey: '',
+    lastEndAt: 0,
     lastReport: 0,
     solved: 0,
     missed: 0
@@ -267,11 +267,15 @@
     CXP.toTop({ type: 'status', key: 'video', value: payload });
   };
 
+  /* 视频停在结尾时 tick 每 1.5s 都会进来，这里做节流而不是一次性锁死：
+     失败后 nav 自己会重试，重试期间 request 幂等；等 nav 放弃后 60s 再来一轮。 */
   const onEnd = (v) => {
-    const key = (v.currentSrc || v.src || '') + '|' + Math.round(v.duration || 0);
-    if (V.doneKey === key) return;
-    V.doneKey = key;
-    CXP.log('视频播放完成（' + CXP.fmt(v.duration) + '），触发下一节');
+    const now = Date.now();
+    if (now - (V.lastEndAt || 0) < 60000) return;
+    V.lastEndAt = now;
+
+    CXP.log('视频播放完成（' + CXP.fmt(v.duration) + '），请求切换下一节');
+
     if (window.top === window) {
       if (CXP.nav) CXP.nav.goNext('video-ended');
     } else {
@@ -316,7 +320,7 @@
       const v = findVideo();
       if (!v) return;
 
-      if (v !== V.el) { V.el = v; bind(v); }
+      if (v !== V.el) { V.el = v; V.lastEndAt = 0; bind(v); }
       apply(v);
 
       if (CXP.cfg.video.quizAuto) {

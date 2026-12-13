@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.1-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.2-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-55%2F55-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-69%2F69-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：55/55
+模块加载：12/12    断言通过：69/69
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -307,6 +307,29 @@ ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语�
 **Q：DeepSeek 报 401/402？** Key 错或余额不足。**报超时？** 确认 baseUrl 带 `/v1`，并给过域名授权。
 
 **Q：弹窗题答完视频还停着？** 点一次播放即可，插件随后接管；下一题正常。
+
+**Q：视频播完不自动下一节？**
+
+1.4.2 起不再"点一次就放弃"：失败会自动重试（默认 4 次、间隔 5 秒），面板状态栏显示 `下一节重试 2/4`。按日志分流：
+
+| 日志 | 原因 | 处理 |
+| --- | --- | --- |
+| `没找到「下一节」入口` | 不在章节列表页，或改版换了位置 | 改 `nav.js` 的 `NEXT_SELECTORS` |
+| `点击后页面没有变化` | 有遮罩拦着 / 章节被锁定（前置任务点没完成平台不让跳） | 手动完成前置任务点 |
+| `连续失败 N 次，暂时放弃` | 已放弃，5 分钟内不再自动尝试 | 手动切一节即恢复 |
+
+弱网或慢机器可把「重试间隔」调到 8000 以上；靠目录兜底时确认右侧目录已展开（插件会尝试自动展开）。
+
+**Q：答完不自动提交？**
+
+提交判定看的是**页面真实状态**（每题是否真的选了/填了）。按日志分流：
+
+- `仍有 N 题未作答（第 x、y 题）` → 这几题题库没命中、AI 也没开。开 DeepSeek，或勾上「即使有未答题目也提交」
+- `未找到提交按钮` → 该页是练习页没有提交入口，或按钮改版（看 `quiz.js` 的 `SUBMIT_SELECTORS`）
+- `点击提交后没检测到成功标记` → 还有必填项没填，或确认弹窗没点到；之后每轮自动重试，最多 3 次
+- 默认「有未答题目时不提交」是关键阀，想强制提交就勾「即使有未答题目也提交」
+
+每轮只补「当前仍未作答」的题，所以晚渲染出来的题、你手动补了一半的题，下一轮都会接上，不需要刷新页面。
 
 ---
 
@@ -355,7 +378,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 55 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 69 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

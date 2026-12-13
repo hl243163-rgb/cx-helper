@@ -37,10 +37,13 @@
       <h3>章节与测验</h3>
       <label class="row"><span>播完自动下一节</span><input type="checkbox" id="nav.autoNext" /></label>
       <label class="row"><span>切换最小间隔（ms）</span><input type="number" id="nav.delayMs" min="3000" step="500" /></label>
+      <label class="row"><span>切换失败重试次数</span><input type="number" id="nav.maxRetries" min="1" max="10" step="1" /></label>
+      <label class="row"><span>重试间隔（ms）</span><input type="number" id="nav.retryDelayMs" min="2000" step="500" /></label>
       <label class="row"><span>测验自动答题</span><input type="checkbox" id="quiz.autoAnswer" /></label>
       <label class="row"><span>答完自动提交</span><input type="checkbox" id="quiz.autoSubmit" /></label>
       <label class="row"><span>有未答题目时不提交</span><input type="checkbox" id="quiz.submitOnlyWhenSolved" /></label>
       <label class="row"><span>即使有未答题目也提交</span><input type="checkbox" id="quiz.submitAnyway" /></label>
+      <label class="row"><span>未答完时最多等（秒）</span><input type="number" id="quiz.submitWaitSeconds" min="0" max="300" step="5" /></label>
       <label class="row"><span>文档 / PPT 自动滚动</span><input type="checkbox" id="reader.autoScroll" /></label>
       <label class="row"><span>模糊匹配阈值</span><input type="number" id="fuzzyThreshold" min="0.5" max="1" step="0.01" /></label>
     </section>

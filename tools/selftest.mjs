@@ -311,6 +311,48 @@ check('mapAnswer 判断题按语义',
 
 check('mapAnswer 选项为空时返回空', CXP.quiz.mapAnswer([], 'A', '单选'), []);
 
+/* ---------------- v1.4.2：导航重试状态机 + 提交策略 ---------------- */
+const DEF = sandbox.CX_DEFAULTS;
+check('nav.maxRetries 默认 4', DEF.nav.maxRetries, 4);
+check('nav.retryDelayMs 默认 5000', DEF.nav.retryDelayMs, 5000);
+check('quiz.submitWaitSeconds 默认 20', DEF.quiz.submitWaitSeconds, 20);
+
+CXP.cfg = Object.assign({}, CXP.cfg, {
+  enabled: true,
+  nav: Object.assign({}, CXP.cfg.nav, { autoNext: true, maxRetries: 4, retryDelayMs: 5000, maxPerHour: 60 })
+});
+CXP.nav.clear();
+
+const req1 = CXP.nav.request('单元测试');
+const req2 = CXP.nav.request('重复登记');
+check('nav 首次登记成功', req1, true);
+check('nav 重复登记被拒（幂等，不会叠加）', req2, false);
+
+const navState = CXP.nav.state();
+check('nav 状态带重试上限', navState && navState.max, 4);
+check('nav 状态初始尝试次数为 0', navState && navState.attempts, 0);
+
+CXP.nav.clear();
+check('nav 清空后无待处理', CXP.nav.state(), null);
+
+CXP.cfg.enabled = false;
+check('总开关关闭时拒绝登记', CXP.nav.request('关闭状态'), false);
+CXP.cfg.enabled = true;
+
+CXP.cfg.nav.autoNext = false;
+check('自动下一节关闭时拒绝登记', CXP.nav.request('开关关闭'), false);
+CXP.cfg.nav.autoNext = true;
+
+/* 作答状态以 DOM 为准：桩环境没有题目，应返回空进度而不是报错 */
+const progress = CXP.quiz.progress();
+check('quiz.progress 无题时 total=0', progress.total, 0);
+check('quiz.progress 无题时未答为空', progress.unanswered.length, 0);
+
+/* 没有提交按钮时不能假装成功 */
+const submitResult = await CXP.quiz.submit();
+check('无提交按钮时 submit 返回 false', submitResult, false);
+check('submit 未把页面误判为已提交', CXP.quiz.submitted, false);
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');
