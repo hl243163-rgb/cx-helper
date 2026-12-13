@@ -128,6 +128,13 @@
   N.request = (reason) => {
     if (!CXP.cfg || !CXP.cfg.enabled || !CXP.cfg.nav.autoNext) return false;
     if (N.pending) return false;
+
+    // 自动触发只认章节学习页；面板手动触发不受限
+    if (reason === 'video-ended' && CXP.pageKind && CXP.pageKind() !== 'study') {
+      CXP.log('当前不是章节学习页（' + CXP.kindName(CXP.pageKind()) + '），忽略自动切章', 'warn');
+      return false;
+    }
+
     if (Date.now() - N.gaveUpAt < 5 * 60 * 1000) {
       CXP.log('自动下一节刚刚连续失败，5 分钟内不再自动尝试');
       return false;
@@ -162,7 +169,8 @@
     const before = snapshot();
     CXP.log('自动切换下一节（' + (reason || '触发') + '，第 ' + (attemptIndex + 1) + ' 次）');
 
-    try { el.scrollIntoView({ block: 'center' }); } catch (_) {}
+    // 不做 scrollIntoView：它会把页面滚到"下一节"按钮处，看起来就是界面乱跳。
+    // DOM 元素的 click() 不要求可见，直接点即可。
     try { el.click(); } catch (_) {}
     N.history.push(Date.now());
 

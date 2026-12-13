@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.3-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.4-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-75%2F75-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-85%2F85-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：75/75
+模块加载：12/12    断言通过：85/85
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -317,6 +317,18 @@ ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语�
 ![扩展上下文失效提示](docs/stale.png)
 
 点「刷新页面」即可恢复（`F5` 同理）。另外两种手动入口：扩展图标 → 右键 →「选项」，或把日志里打印的 `chrome-extension://<id>/src/popup/popup.html` 粘到地址栏。
+
+**Q：界面自己乱跳 / 跳到别的章节？**
+
+1.4.4 修掉了。原因是学习通把「课件投屏」放在 `pan-yz.chaoxing.com/m-screen/…`，那里也有一个 `<video>`，插件以前会接管它，它播完就向顶层发「下一节」，于是页面滚动并跳章。现在：
+
+- 投屏/屏幕共享窗口一律不接管（日志会写「跳过课件投屏窗口」）
+- 只有命中任务点播放器特征的视频才算"任务点视频"，泛型 `<video>` 只做播放控制
+- 循环播放、短于「切章的最短视频时长」（默认 10 秒）的视频不切章
+- 自动切章只在章节学习页生效，考试/作业页直接忽略
+- 切章不再 `scrollIntoView`，页面不会被拽到按钮位置
+
+如果还跳，看面板日志确认是哪一类：`跳过课件投屏窗口` / `这个 <video> 不是任务点播放器` / `当前不是章节学习页`。
 
 **Q：视频播完不自动下一节？**
 
@@ -388,7 +400,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 75 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 85 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

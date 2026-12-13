@@ -5,7 +5,7 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.4.3
+// @version      1.4.4
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
@@ -34,7 +34,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.4.3';
+  CXP.VERSION = '1.4.4';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -355,7 +355,8 @@
       resumeOnPause: true,   // 被误暂停后自动恢复
       quizAuto: true,        // 视频内弹窗题自动作答
       guessOnMiss: false,    // 题库未命中时盲猜
-      skipIntroSec: 0        // 跳过片头秒数
+      skipIntroSec: 0,       // 跳过片头秒数（每个视频只跳一次）
+      minTaskDurationSec: 10 // 短于这个时长的视频不触发"播完切下一节"
     },
 
     nav: {
@@ -1061,14 +1062,30 @@
   if (CXP.__videoReady) return;
   CXP.__videoReady = true;
 
-  const VIDEO_SELECTORS = [
+  /* 只在"像任务点播放器"的地方接管；泛型 <video> 只做播放控制，不触发切章 */
+  const STRONG_VIDEO_SELECTORS = [
     'video#video_html5_api',
     'video.vjs-tech',
     '#video video',
     '.video-js video',
     '.ans-video video',
-    'video'
+    '.ans-videoquiz video',
+    '#videoContainer video',
+    '.videoArea video'
   ];
+
+  /* 学习通把课件投屏、屏幕共享放在独立子域，这些窗口里的 <video> 不是任务点 */
+  const AUX_FRAME = /(^|\.)pan-yz\.chaoxing\.com$|(^|\.)pan-yz\.com$|screenshot|screen-?shot|m-screen|screen-share/i;
+
+  const isAuxFrame = () => {
+    try {
+      const host = location.host || '';
+      const path = location.pathname || '';
+      return AUX_FRAME.test(host) || /m-screen|screen-?shot|screenshot/i.test(path);
+    } catch (_) {
+      return false;
+    }
+  };
 
   const PLAY_SELECTORS = [
     '.vjs-big-play-button',
@@ -1089,6 +1106,9 @@
 
   const V = (CXP.video = {
     el: null,
+    strong: false,
+    skipKey: '',
+    auxLogged: false,
     busy: false,
     lastEndAt: 0,
     lastReport: 0,
@@ -1097,17 +1117,33 @@
   });
 
   /* ---------------- 元素发现 ---------------- */
+  /**
+   * @returns {{el: HTMLVideoElement, strong: boolean}|null}
+   * strong=true 表示命中任务点播放器的特征选择器，只有这种视频播完才允许切章。
+   */
   const findVideo = () => {
-    for (let i = 0; i < VIDEO_SELECTORS.length; i++) {
-      const list = CXP.qa(VIDEO_SELECTORS[i]);
+    for (let i = 0; i < STRONG_VIDEO_SELECTORS.length; i++) {
+      const list = CXP.qa(STRONG_VIDEO_SELECTORS[i]);
       for (let j = 0; j < list.length; j++) {
         const v = list[j];
         if (!v) continue;
-        if (v.readyState > 0 || v.currentSrc || v.src) return v;
+        if (v.readyState > 0 || v.currentSrc || v.src) return { el: v, strong: true };
       }
-      if (list.length) return list[0];
+      if (list.length) return { el: list[0], strong: true };
     }
-    return null;
+
+    const loose = CXP.qa('video').filter((v) => v && (v.readyState > 0 || v.currentSrc || v.src));
+    if (loose.length) return { el: loose[0], strong: false };
+    const any = CXP.qa('video');
+    return any.length ? { el: any[0], strong: false } : null;
+  };
+
+  /** 只有任务点视频、够长、非循环播放，才允许"播完切下一节" */
+  const canNavigate = (v) => {
+    if (!V.strong) return false;
+    try { if (v.loop) return false; } catch (_) {}
+    const minSeconds = Number((CXP.cfg.video && CXP.cfg.video.minTaskDurationSec) || 10);
+    return (Number(v.duration) || 0) >= minSeconds;
   };
 
   const RESULT_TEXT = /(回答正确|回答错误|你的答案|正确答案\s*[:：])/;
@@ -1174,7 +1210,12 @@
 
     const skip = Number(cfg.skipIntroSec) || 0;
     if (skip > 0 && v.currentTime > 0 && v.currentTime < skip - 1 && v.duration > skip + 5) {
-      try { v.currentTime = skip; } catch (_) {}
+      // 每个视频只跳一次片头：反复 seek 会让播放进度来回蹦
+      const key = (v.currentSrc || v.src || '') + '|' + skip;
+      if (V.skipKey !== key) {
+        V.skipKey = key;
+        try { v.currentTime = skip; } catch (_) {}
+      }
     }
   };
 
@@ -1327,11 +1368,19 @@
   /* 视频停在结尾时 tick 每 1.5s 都会进来，这里做节流而不是一次性锁死：
      失败后 nav 自己会重试，重试期间 request 幂等；等 nav 放弃后 60s 再来一轮。 */
   const onEnd = (v) => {
+    if (!canNavigate(v)) {
+      if (!V.skipNavLogged) {
+        V.skipNavLogged = true;
+        CXP.log('这个 <video> 不是任务点播放器或时长过短（' + CXP.fmt(v.duration) + '），不触发切章');
+      }
+      return;
+    }
+
     const now = Date.now();
     if (now - (V.lastEndAt || 0) < 60000) return;
     V.lastEndAt = now;
 
-    CXP.log('视频播放完成（' + CXP.fmt(v.duration) + '），请求切换下一节');
+    CXP.log('任务点视频播放完成（' + CXP.fmt(v.duration) + '），请求切换下一节');
 
     if (window.top === window) {
       if (CXP.nav) CXP.nav.goNext('video-ended');
@@ -1364,20 +1413,41 @@
     });
 
     v.addEventListener('timeupdate', () => report(v));
-    CXP.log('已接管 <video> 元素');
+    CXP.log('已接管 <video> 元素（' + (V.strong ? '任务点播放器' : '通用视频，不触发切章') +
+      '，时长 ' + CXP.fmt(v.duration) + '）');
   };
 
   /* ---------------- 主循环 ---------------- */
   V.tick = async () => {
     if (!CXP.cfg || !CXP.cfg.enabled) return;
+
+    // 课件投屏 / 屏幕共享窗口里的 <video> 不是任务点：不接管，也不触发切章
+    if (isAuxFrame()) {
+      if (!V.auxLogged) {
+        V.auxLogged = true;
+        CXP.log('跳过课件投屏窗口（' + location.host + '），这里的视频不参与任务点控制');
+      }
+      return;
+    }
+
     if (V.busy) return;
     V.busy = true;
 
     try {
-      const v = findVideo();
-      if (!v) return;
+      const found = findVideo();
+      if (!found) return;
+      const v = found.el;
 
-      if (v !== V.el) { V.el = v; V.lastEndAt = 0; bind(v); }
+      if (v !== V.el) {
+        V.el = v;
+        V.strong = found.strong;
+        V.lastEndAt = 0;
+        V.skipKey = '';
+        V.skipNavLogged = false;
+        bind(v);
+      } else {
+        V.strong = found.strong;
+      }
       apply(v);
 
       if (CXP.cfg.video.quizAuto) {
@@ -1394,6 +1464,10 @@
       V.busy = false;
     }
   };
+
+  /* 供自检与排障使用 */
+  V.isAuxFrame = isAuxFrame;
+  V.canNavigate = canNavigate;
 })();
 
 
@@ -2489,6 +2563,13 @@
   N.request = (reason) => {
     if (!CXP.cfg || !CXP.cfg.enabled || !CXP.cfg.nav.autoNext) return false;
     if (N.pending) return false;
+
+    // 自动触发只认章节学习页；面板手动触发不受限
+    if (reason === 'video-ended' && CXP.pageKind && CXP.pageKind() !== 'study') {
+      CXP.log('当前不是章节学习页（' + CXP.kindName(CXP.pageKind()) + '），忽略自动切章', 'warn');
+      return false;
+    }
+
     if (Date.now() - N.gaveUpAt < 5 * 60 * 1000) {
       CXP.log('自动下一节刚刚连续失败，5 分钟内不再自动尝试');
       return false;
@@ -2523,7 +2604,8 @@
     const before = snapshot();
     CXP.log('自动切换下一节（' + (reason || '触发') + '，第 ' + (attemptIndex + 1) + ' 次）');
 
-    try { el.scrollIntoView({ block: 'center' }); } catch (_) {}
+    // 不做 scrollIntoView：它会把页面滚到"下一节"按钮处，看起来就是界面乱跳。
+    // DOM 元素的 click() 不要求可见，直接点即可。
     try { el.click(); } catch (_) {}
     N.history.push(Date.now());
 

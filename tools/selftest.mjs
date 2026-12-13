@@ -374,6 +374,45 @@ check('markStale 只记第一次（不刷屏）', (() => {
 })(), true);
 check('settingsUrl 在无 extId 时不抛异常', typeof CXP.settingsUrl(), 'string');
 
+/* ---------------- v1.4.4：不接管课件投屏窗口 + 切章门禁 ---------------- */
+const setLocation = (host, pathname) => {
+  sandbox.location.host = host;
+  sandbox.location.pathname = pathname;
+};
+
+setLocation('pan-yz.chaoxing.com', '/m-screen/v2/file_9543e1');
+check('课件投屏子域被识别为辅助窗口', CXP.video.isAuxFrame(), true);
+
+setLocation('mooc1.chaoxing.com', '/m-screen/v2/file_9543e1');
+check('路径含 m-screen 也识别为辅助窗口', CXP.video.isAuxFrame(), true);
+
+setLocation('mooc1.chaoxing.com', '/mycourse/studentstudy');
+check('正常章节学习页不算辅助窗口', CXP.video.isAuxFrame(), false);
+
+setLocation('mooc1.chaoxing.com', '/mycourse/studentstudy');
+
+CXP.video.strong = false;
+CXP.cfg.video = { minTaskDurationSec: 10 };
+check('通用视频不允许触发切章', CXP.video.canNavigate({ duration: 600, loop: false }), false);
+
+CXP.video.strong = true;
+check('任务点视频播完允许切章', CXP.video.canNavigate({ duration: 600, loop: false }), true);
+check('循环播放的视频不切章', CXP.video.canNavigate({ duration: 600, loop: true }), false);
+check('短于阈值的视频不切章', CXP.video.canNavigate({ duration: 5, loop: false }), false);
+CXP.video.strong = false;
+
+check('video.minTaskDurationSec 默认 10', sandbox.CX_DEFAULTS.video.minTaskDurationSec, 10);
+
+/* 非章节学习页上的自动切章请求应被拒绝 */
+CXP.nav.clear();
+CXP.cfg.enabled = true;
+CXP.cfg.nav.autoNext = true;
+sandbox.location.href = 'https://mooc1.chaoxing.com/exam/test?x=1';
+check('考试页忽略 video-ended 自动切章', CXP.nav.request('video-ended'), false);
+sandbox.location.href = 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1';
+check('章节学习页接受切章请求', CXP.nav.request('video-ended'), true);
+CXP.nav.clear();
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');
