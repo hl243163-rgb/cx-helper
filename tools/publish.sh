@@ -92,32 +92,19 @@ say "== 推送 =="
 git remote remove origin 2>/dev/null || true
 git remote add origin "https://github.com/$OWNER/$REPO.git"
 HDR="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-git -c http.extraheader="$HDR" push -u origin "$BRANCH" --quiet || die "推送失败（凭据无效或无写权限）"
-say "分支 $BRANCH 已推送"
 
-if ! git rev-parse "$TAG" >/dev/null 2>&1; then
-  git tag -a "$TAG" -m "$TAG · xeit 出品" && say "已打标签 $TAG"
+# git 传输在一些网络下会 RPC failed / Connection reset，此时降级到 Git Data API
+if git -c http.extraheader="$HDR" push -u origin "$BRANCH" --quiet; then
+  say "分支 $BRANCH 已用 git 推送"
+else
+  say "git 传输失败，改用 Git Data API 推送…"
+  GH_TOKEN="$TOKEN" node tools/push-api.mjs || die "git 与 API 两条路径都推送失败"
 fi
-git -c http.extraheader="$HDR" push origin "$TAG" --quiet && say "标签 $TAG 已推送"
 say ""
 
-# ---------- 6. Release + 附件 ----------
+# ---------- 6. 标签 + Release + 附件（全部走 API）----------
 say "== Release =="
-BODY="$(node -e '
-const fs=require("fs");
-const t=fs.existsSync("CHANGELOG.md")?fs.readFileSync("CHANGELOG.md","utf8"):"";
-const cut=t.split(/\n## /).slice(1,2)[0]||"首个公开发行版";
-console.log(JSON.stringify("## " + cut.slice(0, 3000)));
-' 2>/dev/null || echo '"首个公开发行版"')"
-REL="$(api -X POST "$API/repos/$OWNER/$REPO/releases" -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG · 学习通网课助手（xeit 出品）\",\"body\":$BODY,\"draft\":false,\"prerelease\":false}")"
-UPLOAD="$(printf '%s' "$REL" | json upload_url)"
-if [ -n "$UPLOAD" ] && [ -f "$ASSET" ]; then
-  UP="${UPLOAD%%\{*}"
-  curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/javascript" \
-    --data-binary "@$ASSET" "$UP?name=$(basename "$ASSET")" >/dev/null && say "已上传附件 $(basename "$ASSET")"
-else
-  say "Release 创建返回异常或产物缺失，可稍后在网页手动上传"
-fi
+GH_TOKEN="$TOKEN" node tools/release.mjs --tag "$TAG" || die "创建标签/Release 失败"
 say ""
 
 # ---------- 7. About / Topics ----------
