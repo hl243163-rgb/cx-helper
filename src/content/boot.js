@@ -25,7 +25,21 @@
   }
 
   const kind = CXP.pageKind();
-  CXP.log('CX Helper v' + CXP.VERSION + ' 启动 · ' + location.host + location.pathname + ' · ' + CXP.kindName(kind));
+
+  /* 比对"页面里跑的代码版本"与"扩展清单版本"：
+     目录更新了但没在 edge://extensions 点『重新加载』时，两者会不一致。 */
+  const manifestVersion = (() => {
+    try { return chrome.runtime.getManifest().version; } catch (_) { return ''; }
+  })();
+
+  CXP.log('CX Helper v' + CXP.VERSION + ' 启动' +
+    (manifestVersion ? '（扩展清单 v' + manifestVersion + '）' : '') +
+    ' · ' + location.host + location.pathname + ' · ' + CXP.kindName(kind));
+
+  if (manifestVersion && manifestVersion !== CXP.VERSION) {
+    CXP.log('注意：页面代码 v' + CXP.VERSION + ' 与扩展清单 v' + manifestVersion +
+      ' 不一致，请在 edge://extensions 点「重新加载」后再刷新本页', 'error');
+  }
 
   if (!CXP.cfg.enabled) CXP.log('总开关处于关闭状态，仅显示面板', 'warn');
 

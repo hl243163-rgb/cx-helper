@@ -4,7 +4,7 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.5-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.6-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Selftest](https://img.shields.io/badge/selftest-88%2F88-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
@@ -317,6 +317,18 @@ ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语�
 ![扩展上下文失效提示](docs/stale.png)
 
 点「刷新页面」即可恢复（`F5` 同理）。另外两种手动入口：扩展图标 → 右键 →「选项」，或把日志里打印的 `chrome-extension://<id>/src/popup/popup.html` 粘到地址栏。
+
+**Q：改了代码 / 装了新版本，但行为没变、日志文案还是旧的？**
+
+`F5` 只刷新网页，**不会**让浏览器重新读取扩展目录。必须在 `edge://extensions` 里对 CX Helper 点 **↻ 重新加载**，再回课程页按 F5。
+
+1.4.6 起可以一眼确认：面板标题栏显示当前运行版本，例如 `CX Helper xeit v1.4.6`。启动日志也会写：
+
+```
+CX Helper v1.4.6 启动（扩展清单 v1.4.6）· mooc1.chaoxing.com/mycourse/studentstudy · 章节学习页
+```
+
+两者不一致时会多一条红字：`页面代码 v1.4.5 与扩展清单 v1.4.6 不一致，请在 edge://extensions 点「重新加载」后再刷新本页`。
 
 **Q：两个视频之间来回跳 / 一直抢播放？**
 

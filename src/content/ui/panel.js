@@ -275,7 +275,9 @@
     root.innerHTML =
       '<div class="cxp-head">' +
         '<span class="cxp-dot"></span>' +
-        '<span class="cxp-title">CX Helper</span><span class="cxp-by">xeit</span>' +
+        '<span class="cxp-title">CX Helper</span>' +
+        '<span class="cxp-by">xeit</span>' +
+        '<span class="cxp-ver">v' + CXP.VERSION + '</span>' +
         '<span class="cxp-kind">' + CXP.kindName(CXP.pageKind()) + '</span>' +
         '<span class="cxp-spacer"></span>' +
         '<button class="cxp-min" title="收起/展开">—</button>' +

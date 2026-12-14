@@ -235,3 +235,14 @@
 }
 
 #cxp-panel .cxp-stale-btn:hover { background: rgba(255, 90, 90, 0.55); }
+
+/* 版本号：一眼确认浏览器里跑的是哪一版 */
+#cxp-panel .cxp-ver {
+  font-size: 10px;
+  color: #7f9ec2;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(79, 157, 255, 0.12);
+  border: 1px solid rgba(79, 157, 255, 0.22);
+  letter-spacing: .2px;
+}
