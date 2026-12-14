@@ -140,123 +140,235 @@
     return false;
   };
 
-  /* ---------------- 填空框识别（多策略）---------------- */
-  /* 学习通的填空框有几种形态：普通 input、textarea，以及富文本 contenteditable。
-     另外有些皮肤把答题区放在题目容器外层，所以找不到时会向外层再找一次。 */
-  const NON_BLANK_TYPES = ['hidden', 'radio', 'checkbox', 'submit', 'button', 'file', 'image', 'reset'];
+  /* ---------------- 填空框识别与写入 ----------------
+       社区实现（学习通回填助手、chaoxing-ai-assistant 等）的经验：
+         1) 受控组件（React/Vue）不认 el.value = x，必须用原型链上的原生 value setter；
+         2) 事件序列要 input → change → keyup → blur，少一个都可能不触发保存；
+         3) 空位选择器不止 input/textarea，还有 .fillAnswer input、.blankList2、[data-editorindex]；
+         4) 富文本（UEditor 等）要用 document.execCommand('insertText')，并处理 iframe 内文档。 */
+    const BLANK_SELECTORS = [
+      'input[type=text]',
+      'input:not([type])',
+      'input[type=number]',
+      'input[type=search]',
+      'input[type=tel]',
+      'textarea',
+      '.fillAnswer input',
+      '.fillAnswer textarea',
+      '.blankList2 input',
+      '.blankList2 textarea',
+      '[data-editorindex]',
+      '.tkInput',
+      '.blankItem input',
+      '.inputWrap input'
+    ];
 
-  const isBlank = (el) => {
-    if (!el || !el.tagName) return false;
-    if (el.isContentEditable) return true;
-    const tag = el.tagName.toUpperCase();
-    if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
-    if (el.disabled) return false;
-    const type = String(el.type || 'text').toLowerCase();
-    return NON_BLANK_TYPES.indexOf(type) < 0;
+    const NON_BLANK_TYPES = ['hidden', 'radio', 'checkbox', 'submit', 'button', 'file', 'image', 'reset'];
+
+    const isBlank = (el) => {
+      if (!el || !el.tagName) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName.toUpperCase();
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
+      if (el.disabled || el.readOnly) return false;
+      const type = String(el.type || 'text').toLowerCase();
+      return NON_BLANK_TYPES.indexOf(type) < 0;
+    };
+
+    const collectBlanks = (root) => {
+      if (!root) return [];
+      const found = [];
+      const add = (el) => { if (isBlank(el) && found.indexOf(el) < 0) found.push(el); };
+
+      BLANK_SELECTORS.forEach((sel) => CXP.qa(sel, root).forEach(add));
+      CXP.qa('[contenteditable="true"], [contenteditable=""]', root).forEach(add);
+      return found;
+    };
+
+    const blankInputs = (root) => {
+      const all = collectBlanks(root);
+      if (!all.length) return [];
+      const visible = all.filter((el) => CXP.isVisible(el));
+      return visible.length ? visible : all;
+    };
+
+    /** 富文本编辑器：题目容器里的 iframe（UEditor 等），需要进 contentDocument 写 */
+    const richEditors = (root) => {
+      if (!root) return [];
+      return CXP.qa('iframe', root).filter((frame) => {
+        try {
+          const doc = frame.contentDocument;
+          if (!doc || !doc.body) return false;
+          return doc.designMode === 'on' || doc.body.isContentEditable ||
+            String(doc.body.getAttribute('contenteditable')) === 'true';
+        } catch (_) {
+          return false;
+        }
+      });
+    };
+
+    const countBlanks = (root) => {
+      if (!root) return { input: 0, textarea: 0, editable: 0, iframe: 0 };
+      const list = CXP.qa('input, textarea, [contenteditable="true"], [contenteditable=""]', root);
+      const acc = list.reduce((out, el) => {
+        const tag = String(el.tagName || '').toUpperCase();
+        if (el.isContentEditable) out.editable++;
+        else if (tag === 'TEXTAREA') out.textarea++;
+        else if (tag === 'INPUT') out.input++;
+        return out;
+      }, { input: 0, textarea: 0, editable: 0, iframe: 0 });
+      acc.iframe = richEditors(root).length;
+      return acc;
+    };
+
+    const readBlank = (el) => {
+    if (!el) return '';
+    if (el.isContentEditable) return String(el.textContent || '');
+
+    const direct = String(el.value || '');
+    if (direct) return direct;
+
+    // 有些框架用自己的 getter 吞掉原生 setter 写入的值，退到原型 getter 再读一次
+    try {
+      const tag = String(el.tagName || '').toUpperCase();
+      const proto = tag === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (desc && typeof desc.get === 'function') return String(desc.get.call(el) || '');
+    } catch (_) {}
+    return direct;
   };
 
-  const collectBlanks = (root) => {
-    if (!root) return [];
-    const found = [];
-    const add = (el) => { if (isBlank(el) && found.indexOf(el) < 0) found.push(el); };
-
-    CXP.qa('input, textarea', root).forEach(add);
-    CXP.qa('[contenteditable="true"], [contenteditable=""]', root).forEach(add);
-    // 学习通常见类名（有的皮肤用 div 当输入框）
-    CXP.qa('.tkInput, [class*="blank"], [class*="tiankong"], [class*="fill"]', root).forEach(add);
-    return found;
-  };
-
-  const blankInputs = (li) => {
-    const all = collectBlanks(li);
-    if (!all.length) return [];
-    const visible = all.filter((el) => CXP.isVisible(el));
-    return visible.length ? visible : all;
-  };
-
-  const readBlank = (el) => (el.isContentEditable ? String(el.textContent || '') : String(el.value || ''));
-
-  const writeBlank = (el, value) => {
-    try { el.focus(); } catch (_) {}
-
-    if (el.isContentEditable) {
-      el.textContent = value;
+    /** 原生 value setter：绕过框架对 value 的拦截，让 input 事件真正生效 */
+    const setNativeValue = (el, value) => {
+      const tag = String(el.tagName || '').toUpperCase();
       try {
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: value, inputType: 'insertText' }));
-      } catch (_) {
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      try { el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' })); } catch (_) {}
-    } else {
-      el.value = value;
+        const proto = tag === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && typeof desc.set === 'function') {
+          desc.set.call(el, value);
+          return true;
+        }
+      } catch (_) {}
+      try { el.value = value; return true; } catch (_) { return false; }
+    };
+
+    const fireEvents = (el) => {
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+      try { el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'a' })); } catch (_) {}
+      try { el.blur(); } catch (_) {}
+    };
 
-    try { el.blur(); } catch (_) {}
-    return readBlank(el).trim().length > 0;
-  };
+    const writeRichText = (el, value) => {
+      try { el.focus(); } catch (_) {}
+      let ok = false;
+      try {
+        const doc = el.ownerDocument || document;
+        const range = doc.createRange();
+        range.selectNodeContents(el);
+        const sel = doc.getSelection ? doc.getSelection() : window.getSelection();
+        if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+        ok = doc.execCommand('insertText', false, value);
+      } catch (_) {}
+      if (!ok) {
+        try { el.textContent = value; ok = true; } catch (_) {}
+      }
+      fireEvents(el);
+      return ok && readBlank(el).trim().length > 0;
+    };
 
-  /** 统一入口：题目容器里找不到就向外找，但只在"父层仍只有这一道题"时才扩，
-      避免跨到题目列表层、把答案灌进别的题 */
-  const QUESTION_TITLE_SEL = '.Zy_TItle, .mark_name, .timu, h3';
+    const writeIframeEditor = (frame, value) => {
+      try {
+        const doc = frame.contentDocument;
+        const body = doc && doc.body;
+        if (!body) return false;
+        body.focus();
+        try { doc.execCommand('selectAll'); doc.execCommand('delete'); } catch (_) {}
+        let ok = false;
+        try { ok = doc.execCommand('insertText', false, value); } catch (_) {}
+        if (!ok) body.textContent = value;
+        body.dispatchEvent(new Event('input', { bubbles: true }));
+        return String(body.textContent || '').trim().length > 0;
+      } catch (_) {
+        return false;
+      }
+    };
 
-  const resolveBlanks = (li) => {
-    if (!li) return [];
-    const direct = blankInputs(li);
-    if (direct.length) return direct;
+    const writeBlank = (el, value) => {
+      try { el.focus(); } catch (_) {}
+      if (el.isContentEditable) return writeRichText(el, value);
 
-    let node = li;
-    for (let depth = 0; depth < 2 && node && node.parentElement; depth++) {
-      const parent = node.parentElement;
-      const titles = CXP.qa(QUESTION_TITLE_SEL, parent);
-      if (titles.length > 1) break;   // 已到题目列表层，停止外扩
-      const found = blankInputs(parent);
-      if (found.length) return found;
-      node = parent;
-    }
-    return [];
-  };
+      setNativeValue(el, value);
+      fireEvents(el);
+      return readBlank(el).trim().length > 0;
+    };
 
-  const countBlanks = (root) => {
-    if (!root) return { input: 0, textarea: 0, editable: 0 };
-    const list = CXP.qa('input, textarea, [contenteditable="true"], [contenteditable=""]', root);
-    return list.reduce((acc, el) => {
-      const tag = String(el.tagName || '').toUpperCase();
-      if (el.isContentEditable) acc.editable++;
-      else if (tag === 'TEXTAREA') acc.textarea++;
-      else if (tag === 'INPUT') acc.input++;
-      return acc;
-    }, { input: 0, textarea: 0, editable: 0 });
-  };
+    /** 统一入口：容器里找不到就向外扩，但父层出现第二个题目标题就停，避免灌进别题 */
+    const QUESTION_TITLE_SEL = '.Zy_TItle, .mark_name, .timu, h3';
 
-  const fillBlanks = (li, answer) => {
-    const blanks = resolveBlanks(li);
-    if (!blanks.length) {
-      const c = countBlanks(li);
-      CXP.log('[填空] 没找到可写入的输入框（容器内 input=' + c.input + ' textarea=' + c.textarea +
-        ' contenteditable=' + c.editable + '）', 'warn');
-      const page = countBlanks(document.body);
-      CXP.log('[填空] 整页输入框数：input=' + page.input + ' textarea=' + page.textarea +
-        ' contenteditable=' + page.editable + '（若整页为 0，说明这不是真正的输入框）', 'warn');
-      return false;
-    }
+    const resolveRoot = (li) => {
+      if (!li) return null;
+      if (blankInputs(li).length || richEditors(li).length) return li;
 
-    const parts = String(answer).split(/[|｜;；\n]+/).map((s) => s.trim()).filter(Boolean);
-    let written = 0;
-    blanks.forEach((el, i) => {
-      const val = parts[i] != null ? parts[i] : (parts[0] || '');
-      if (writeBlank(el, val)) written++;
-    });
+      let node = li;
+      for (let depth = 0; depth < 2 && node && node.parentElement; depth++) {
+        const parent = node.parentElement;
+        const titles = CXP.qa(QUESTION_TITLE_SEL, parent);
+        if (titles.length > 1) break;
+        if (blankInputs(parent).length || richEditors(parent).length) return parent;
+        node = parent;
+      }
+      return li;
+    };
 
-    if (!written) {
-      CXP.log('[填空] 找到 ' + blanks.length + ' 个输入框但写入没生效', 'warn');
-      return false;
-    }
-    return true;
-  };
+    const describeStructure = (el) => {
+      if (!el) return '（无元素）';
+      const name = (node) => {
+        if (!node || !node.tagName) return '?';
+        const cls = typeof node.className === 'string' && node.className.trim()
+          ? '.' + node.className.trim().split(/\s+/).slice(0, 3).join('.')
+          : '';
+        return node.tagName.toLowerCase() + cls;
+      };
+      const kids = Array.prototype.slice.call(el.children || []).slice(0, 6).map(name).join(', ');
+      return name(el) + ' 子节点[' + (kids || '无') + ']';
+    };
 
+    const fillBlanks = (li, answer) => {
+      const root = resolveRoot(li);
+      const blanks = blankInputs(root);
+      const rich = richEditors(root);
+
+      if (!blanks.length && !rich.length) {
+        const c = countBlanks(li);
+        CXP.log('[填空] 容器内没有可写入的输入框（input=' + c.input + ' textarea=' + c.textarea +
+          ' contenteditable=' + c.editable + ' iframe=' + c.iframe + '）', 'warn');
+        const page = countBlanks(document.body);
+        CXP.log('[填空] 整页：input=' + page.input + ' textarea=' + page.textarea +
+          ' contenteditable=' + page.editable + ' iframe=' + page.iframe, 'warn');
+        CXP.log('[填空] 结构：' + describeStructure(root), 'warn');
+        return false;
+      }
+
+      const parts = String(answer).split(/[|｜;；\n]+/).map((s) => s.trim()).filter(Boolean);
+      let written = 0;
+
+      blanks.forEach((el, i) => {
+        const val = parts[i] != null ? parts[i] : (parts[0] || '');
+        if (writeBlank(el, val)) written++;
+      });
+
+      rich.forEach((frame, i) => {
+        const val = parts[i] != null ? parts[i] : (parts[0] || '');
+        if (writeIframeEditor(frame, val)) written++;
+      });
+
+      if (!written) {
+        CXP.log('[填空] 找到 ' + (blanks.length + rich.length) + ' 个输入位置但写入没生效（可能被前端拦截）', 'warn');
+        return false;
+      }
+      return true;
+    };
   /* ---------------- 答案映射 ---------------- */
   const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE'];
   const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE'];
@@ -366,8 +478,16 @@
     const blocks = readOptions(li);
     if (blocks.length) return blocks.some(isChosen);
 
-    const blanks = resolveBlanks(li);
+    const blanks = blankInputs(resolveRoot(li));
     if (blanks.length) return blanks.every((el) => readBlank(el).trim().length > 0);
+
+    const rich = richEditors(resolveRoot(li));
+    if (rich.length) {
+      return rich.every((frame) => {
+        try { return String(frame.contentDocument.body.textContent || '').trim().length > 0; }
+        catch (_) { return false; }
+      });
+    }
 
     return false;
   };
@@ -701,7 +821,7 @@
   Q.mapAnswer = mapAnswer;
   Q.readOptionsOf = (li) => readOptions(li);
   Q.isAnsweredOf = isAnswered;
-  Q.blanksOf = resolveBlanks;
+  Q.blanksOf = (li) => blankInputs(resolveRoot(li));
   Q.fillBlanksOf = fillBlanks;
   Q.findSubmitButton = findSubmitButton;
 })();

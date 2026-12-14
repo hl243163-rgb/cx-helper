@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.7-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.8-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-96%2F96-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-98%2F98-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：96/96
+模块加载：12/12    断言通过：98/98
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -329,6 +329,26 @@ CX Helper v1.4.6 启动（扩展清单 v1.4.6）· mooc1.chaoxing.com/mycourse/s
 ```
 
 两者不一致时会多一条红字：`页面代码 v1.4.5 与扩展清单 v1.4.6 不一致，请在 edge://extensions 点「重新加载」后再刷新本页`。
+
+**Q：填空题还是写不进去？**
+
+1.4.8 按社区实现（[回填助手](https://scriptcat.org/zh-CN/script-show-page/9284)、[学神助手](https://greasyfork.org/ru/scripts/585106)、[chaoxing-ai-assistant](https://github.com/zhu-hailin/chaoxing-ai-assistant/pull/6)）重写了写入：
+
+- **原生 value setter**：绕过 React/Vue 受控组件对 `el.value =` 的拦截
+- **原生 getter 回读**：框架吞掉值时仍能校验成功
+- 事件序列 `input → change → keyup → blur`
+- 富文本 `execCommand('insertText')`，含 iframe 内的 UEditor
+- 空位选择器覆盖 `.fillAnswer`、`.blankList2`、`[data-editorindex]`、`.tkInput` 等
+
+失败时日志会一次打全，把这三行发我即可对症：
+
+```
+[填空] 容器内没有可写入的输入框（input=0 textarea=0 contenteditable=0 iframe=0）
+[填空] 整页：input=0 textarea=0 contenteditable=0 iframe=0
+[填空] 结构：li.questionLi 子节点[div.Zy_TItle, ul.Zy_ulTop, div.Py_answer]
+```
+
+`结构` 那行直接暴露该皮肤的 DOM 形状（`tag.class` 链），不用再猜。
 
 **Q：填空题答案取到了，但空里还是白的？**
 
@@ -441,7 +461,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 96 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 98 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

@@ -463,6 +463,28 @@ check('hidden input 不被当成填空框', CXP.quiz.blanksOf(makeBlankRoot(() =
 const radioInput = makeInput({ type: 'radio' });
 check('radio 不被当成填空框', CXP.quiz.blanksOf(makeBlankRoot(() => radioInput)).length, 0);
 
+/* 受控组件：元素自身 value 赋值会抛错，只有原型上的原生 setter 能写进去 */
+Object.defineProperty(sandbox, 'HTMLInputElement', {
+  value: { prototype: {} },
+  writable: true,
+  configurable: true
+});
+Object.defineProperty(sandbox.HTMLInputElement.prototype, 'value', {
+  configurable: true,
+  get() { return this.__native || ''; },
+  set(v) { this.__native = v; }
+});
+
+const controlled = makeInput();
+Object.defineProperty(controlled, 'value', {
+  configurable: true,
+  get() { return controlled.__own || ''; },
+  set() { throw new Error('framework blocked'); }
+});
+check('受控组件：原生 setter 能绕过拦截写入',
+  CXP.quiz.fillBlanksOf(makeBlankRoot(() => controlled), '丙'), true);
+check('受控组件写入后回读到值', controlled.__native, '丙');
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');

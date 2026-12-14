@@ -2,6 +2,32 @@
 
 本项目遵循语义化版本（`主.次.修订`）。所有时间均为本地发布日。
 
+## 1.4.8 · 填空写入对齐社区实现（原生 setter / 富文本 / 结构诊断）
+
+参照 [学习通回填助手](https://scriptcat.org/zh-CN/script-show-page/9284)、[学神助手](https://greasyfork.org/ru/scripts/585106)、[chaoxing-ai-assistant#6](https://github.com/zhu-hailin/chaoxing-ai-assistant/pull/6) 的做法重写填空写入。
+
+**写入**
+
+- 普通输入框改用**原生 value setter**（`Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el, v)`），绕过 React/Vue 受控组件对 `el.value =` 的拦截
+- 读回同样加原生 getter 兜底：框架自己的 getter 吞掉值时仍能读回
+- 事件序列补齐 `input → change → keyup → blur`
+- 富文本用 `createRange + selectAll + execCommand('insertText')`，失败回退 `textContent`
+- **新增 iframe 内富文本**（UEditor 等）支持：进 `contentDocument` 执行 `selectAll/delete/insertText`
+- 空位选择器扩充：`.fillAnswer input`、`.blankList2`、`[data-editorindex]`、`.tkInput`、`.blankItem input`、`.inputWrap input`、`input[type=number|search|tel]`
+- `readOnly` 的输入框不再被误判为可填空位
+
+**诊断**（失败时一次打全，便于对症）
+
+```
+[填空] 容器内没有可写入的输入框（input=0 textarea=0 contenteditable=0 iframe=0）
+[填空] 整页：input=0 textarea=0 contenteditable=0 iframe=0
+[填空] 结构：li.questionLi 子节点[div.Zy_TItle, ul.Zy_ulTop, div.Py_answer]
+```
+
+结构那行会打印容器及其子节点的 `tag.class`，直接暴露该皮肤的 DOM 形状。
+
+**测试**：96 → 98 条（受控组件用原生 setter 写入、原生 getter 回读）
+
 ## 1.4.7 · 修复「填空题答案取到了但写不进去」
 
 **症状**：日志显示 `[12] 答案写入失败：…`，答案明明拿到了，空里却是白的。
