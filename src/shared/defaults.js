@@ -11,7 +11,8 @@
       quizAuto: true,        // 视频内弹窗题自动作答
       guessOnMiss: false,    // 题库未命中时盲猜
       skipIntroSec: 0,       // 跳过片头秒数（每个视频只跳一次）
-      minTaskDurationSec: 10 // 短于这个时长的视频不触发"播完切下一节"
+      minTaskDurationSec: 10, // 短于这个时长的视频不触发"播完切下一节"
+      onlyTaskPoint: true     // 只驱动任务点视频；页面上的课件/投屏播放器只静音不干预
     },
 
     nav: {

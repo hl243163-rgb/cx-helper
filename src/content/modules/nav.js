@@ -125,9 +125,15 @@
 
   /* ---------------- 对外接口 ---------------- */
   /** 幂等登记：视频结束、面板按钮、重试都走这里；重复调用不会叠加 */
-  N.request = (reason) => {
+  N.request = (reason, opts) => {
     if (!CXP.cfg || !CXP.cfg.enabled || !CXP.cfg.nav.autoNext) return false;
     if (N.pending) return false;
+
+    // 视频触发的切章必须来自任务点视频（非任务点播放器播完不算）
+    if (reason === 'video-ended' && opts && opts.task === false) {
+      CXP.log('非任务点视频结束，不切章');
+      return false;
+    }
 
     // 自动触发只认章节学习页；面板手动触发不受限
     if (reason === 'video-ended' && CXP.pageKind && CXP.pageKind() !== 'study') {
@@ -223,8 +229,8 @@
   };
 
   /** 兼容旧调用点：登记并立刻跑一次 */
-  N.goNext = (reason) => {
-    const added = N.request(reason);
+  N.goNext = (reason, opts) => {
+    const added = N.request(reason, opts);
     const p = N.tick();
     if (p && typeof p.catch === 'function') p.catch(() => {});
     return added;

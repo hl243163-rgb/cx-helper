@@ -392,16 +392,30 @@ check('正常章节学习页不算辅助窗口', CXP.video.isAuxFrame(), false);
 setLocation('mooc1.chaoxing.com', '/mycourse/studentstudy');
 
 CXP.video.strong = false;
-CXP.cfg.video = { minTaskDurationSec: 10 };
+CXP.video.task = false;
+CXP.video.sawPlaying = false;
+CXP.cfg.video = { minTaskDurationSec: 10, onlyTaskPoint: true };
+
 check('通用视频不允许触发切章', CXP.video.canNavigate({ duration: 600, loop: false }), false);
 
 CXP.video.strong = true;
+check('非任务点视频即使强匹配也不切章', CXP.video.canNavigate({ duration: 600, loop: false }), false);
+
+CXP.video.task = true;
+check('没真正播放过就不切章（防进入已完成章节连锁跳）',
+  CXP.video.canNavigate({ duration: 600, loop: false }), false);
+
+CXP.video.sawPlaying = true;
 check('任务点视频播完允许切章', CXP.video.canNavigate({ duration: 600, loop: false }), true);
 check('循环播放的视频不切章', CXP.video.canNavigate({ duration: 600, loop: true }), false);
 check('短于阈值的视频不切章', CXP.video.canNavigate({ duration: 5, loop: false }), false);
+
 CXP.video.strong = false;
+CXP.video.task = false;
+CXP.video.sawPlaying = false;
 
 check('video.minTaskDurationSec 默认 10', sandbox.CX_DEFAULTS.video.minTaskDurationSec, 10);
+check('video.onlyTaskPoint 默认开启', sandbox.CX_DEFAULTS.video.onlyTaskPoint, true);
 
 /* 非章节学习页上的自动切章请求应被拒绝 */
 CXP.nav.clear();

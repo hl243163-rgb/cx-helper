@@ -4,7 +4,7 @@
 
   const PATH_IDS = [
     'enabled',
-    'video.autoPlay', 'video.muted', 'video.speed', 'video.skipIntroSec', 'video.minTaskDurationSec', 'video.quizAuto', 'video.guessOnMiss',
+    'video.autoPlay', 'video.muted', 'video.speed', 'video.skipIntroSec', 'video.minTaskDurationSec', 'video.onlyTaskPoint', 'video.quizAuto', 'video.guessOnMiss',
     'nav.autoNext', 'nav.delayMs', 'nav.maxRetries', 'nav.retryDelayMs',
     'quiz.autoAnswer', 'quiz.autoSubmit', 'quiz.submitOnlyWhenSolved', 'quiz.submitAnyway', 'quiz.submitWaitSeconds',
     'reader.autoScroll',

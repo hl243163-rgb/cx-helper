@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.4-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.5-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-85%2F85-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-88%2F88-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：85/85
+模块加载：12/12    断言通过：88/88
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -317,6 +317,17 @@ ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语�
 ![扩展上下文失效提示](docs/stale.png)
 
 点「刷新页面」即可恢复（`F5` 同理）。另外两种手动入口：扩展图标 → 右键 →「选项」，或把日志里打印的 `chrome-extension://<id>/src/popup/popup.html` 粘到地址栏。
+
+**Q：两个视频之间来回跳 / 一直抢播放？**
+
+1.4.5 修掉了。章节页常有**两个** `<video>`：上方任务点视频、下方 PPT 课件播放器。以前两个都会被驱动（强制播放 + 1.5x + 暂停续播），互相抢焦点。现在：
+
+- **粘性选择**：接管一个就不再换，除非它从 DOM 里消失
+- **任务点判定**：容器附近有 `任务点 / 观看时长 / 完成条件` 文案才算任务点视频
+- **只驱动任务点视频**（`只驱动任务点视频`，默认开）：另一个只静音，不改倍速、不强制播放
+- 日志会明确写 `已接管 <video>（任务点视频）` 或 `（非任务点：只静音，不驱动播放/倍速）`，一眼看出有没有认错
+
+如果你的页面一个都不是任务点（插件判断不出来），临时关掉「只驱动任务点视频」即可恢复旧行为。
 
 **Q：界面自己乱跳 / 跳到别的章节？**
 
@@ -400,7 +411,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 85 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 88 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

@@ -5,7 +5,7 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.4.4
+// @version      1.4.5
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
@@ -34,7 +34,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.4.4';
+  CXP.VERSION = '1.4.5';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -356,7 +356,8 @@
       quizAuto: true,        // 视频内弹窗题自动作答
       guessOnMiss: false,    // 题库未命中时盲猜
       skipIntroSec: 0,       // 跳过片头秒数（每个视频只跳一次）
-      minTaskDurationSec: 10 // 短于这个时长的视频不触发"播完切下一节"
+      minTaskDurationSec: 10, // 短于这个时长的视频不触发"播完切下一节"
+      onlyTaskPoint: true     // 只驱动任务点视频；页面上的课件/投屏播放器只静音不干预
     },
 
     nav: {
@@ -1107,6 +1108,8 @@
   const V = (CXP.video = {
     el: null,
     strong: false,
+    task: false,
+    sawPlaying: false,
     skipKey: '',
     auxLogged: false,
     busy: false,
@@ -1121,29 +1124,111 @@
    * @returns {{el: HTMLVideoElement, strong: boolean}|null}
    * strong=true 表示命中任务点播放器的特征选择器，只有这种视频播完才允许切章。
    */
-  const findVideo = () => {
-    for (let i = 0; i < STRONG_VIDEO_SELECTORS.length; i++) {
-      const list = CXP.qa(STRONG_VIDEO_SELECTORS[i]);
-      for (let j = 0; j < list.length; j++) {
-        const v = list[j];
-        if (!v) continue;
-        if (v.readyState > 0 || v.currentSrc || v.src) return { el: v, strong: true };
-      }
-      if (list.length) return { el: list[0], strong: true };
+  /* ---------------- 任务点视频判定 ---------------- */
+  /* 任务点区域的特征：图标容器，或附近文案里的"任务点/观看时长/完成条件" */
+  const TASK_MARKERS = '.ans-job-icon, .ans-attach-ct, .ans-job, [class*="taskpoint"], [class*="task-point"], [class*="jobIcon"]';
+  const TASK_TEXT = /任务点|观看时长|完成条件/;
+
+  const nearTaskMarker = (el) => {
+    const markers = CXP.qa(TASK_MARKERS);
+    for (let i = 0; i < markers.length; i++) {
+      const box = markers[i].closest('.ans-attach-ct, .ans-job, li, section') || markers[i].parentElement;
+      if (box && box.contains && box.contains(el)) return true;
     }
 
+    let node = el.parentElement;
+    for (let depth = 0; depth < 6 && node; depth++) {
+      const text = CXP.text(node);
+      if (text && text.length < 400 && TASK_TEXT.test(text)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  };
+
+  /** 整页有没有任务点线索：没有就退化为"第一个强匹配"，避免误伤旧版页面 */
+  const documentHasTaskMarkers = () => {
+    if (CXP.qa(TASK_MARKERS).length) return true;
+    const body = CXP.text(document.body).slice(0, 4000);
+    return TASK_TEXT.test(body);
+  };
+
+  const classify = (el, strong) => {
+    if (!strong) return false;
+    if (nearTaskMarker(el)) return true;
+    // 页面根本没有任务点标记时保持旧行为
+    return !documentHasTaskMarkers();
+  };
+
+  /** 在全部强匹配里挑一个"任务点视频" */
+  const findTaskVideo = () => {
+    for (let i = 0; i < STRONG_VIDEO_SELECTORS.length; i++) {
+      const list = CXP.qa(STRONG_VIDEO_SELECTORS[i]).filter(Boolean);
+      for (let j = 0; j < list.length; j++) {
+        const v = list[j];
+        if (!(v.readyState > 0 || v.currentSrc || v.src)) continue;
+        if (classify(v, true)) return v;
+      }
+    }
+    return null;
+  };
+
+  const firstStrong = () => {
+    for (let i = 0; i < STRONG_VIDEO_SELECTORS.length; i++) {
+      const list = CXP.qa(STRONG_VIDEO_SELECTORS[i]).filter(Boolean);
+      if (!list.length) continue;
+      return list.find((v) => v.readyState > 0 || v.currentSrc || v.src) || list[0];
+    }
+    return null;
+  };
+
+  const onlyTask = () => !(CXP.cfg.video && CXP.cfg.video.onlyTaskPoint === false);
+
+  /**
+   * @returns {{el: HTMLVideoElement, strong: boolean, task: boolean}|null}
+   * 粘性：选定后只要还挂在 DOM 上就不换，避免页面里两个播放器来回抢；
+   * 但若当前锁定的不是任务点视频、而页面里确实有任务点视频，则切过去。
+   */
+  const findVideo = () => {
+    const current = V.el;
+
+    if (current && current.isConnected) {
+      if (!V.task && onlyTask()) {
+        const better = findTaskVideo();
+        if (better && better !== current) return { el: better, strong: true, task: true };
+      }
+      return { el: current, strong: V.strong, task: V.task };
+    }
+
+    if (onlyTask()) {
+      const taskVideo = findTaskVideo();
+      if (taskVideo) return { el: taskVideo, strong: true, task: true };
+    }
+
+    const strong = firstStrong();
+    if (strong) return { el: strong, strong: true, task: classify(strong, true) };
+
     const loose = CXP.qa('video').filter((v) => v && (v.readyState > 0 || v.currentSrc || v.src));
-    if (loose.length) return { el: loose[0], strong: false };
+    if (loose.length) return { el: loose[0], strong: false, task: false };
+
     const any = CXP.qa('video');
-    return any.length ? { el: any[0], strong: false } : null;
+    return any.length ? { el: any[0], strong: false, task: false } : null;
   };
 
   /** 只有任务点视频、够长、非循环播放，才允许"播完切下一节" */
   const canNavigate = (v) => {
     if (!V.strong) return false;
+    if (CXP.cfg.video && CXP.cfg.video.onlyTaskPoint !== false && !V.task) return false;
+    // 关键：必须真的在这里播放过。避免"进入已完成的章节 → 视频停在结尾 → 立刻又跳下一节"的连锁
+    if (!V.sawPlaying) return false;
     try { if (v.loop) return false; } catch (_) {}
     const minSeconds = Number((CXP.cfg.video && CXP.cfg.video.minTaskDurationSec) || 10);
     return (Number(v.duration) || 0) >= minSeconds;
+  };
+
+  /** 是否允许驱动播放（播放/倍速）。非任务点视频只做静音，不抢焦点 */
+  const canDrive = () => {
+    if (CXP.cfg.video && CXP.cfg.video.onlyTaskPoint === false) return true;
+    return V.task === true;
   };
 
   const RESULT_TEXT = /(回答正确|回答错误|你的答案|正确答案\s*[:：])/;
@@ -1199,9 +1284,14 @@
   const apply = (v) => {
     const cfg = CXP.cfg.video;
 
+    // 静音对所有视频都做：避免两个播放器同时出声
     if (cfg.muted && !v.muted) {
       try { v.muted = true; } catch (_) {}
     }
+
+    // 倍速与跳片头只对任务点视频生效。
+    // 页面上常有第二个播放器（PPT 课件/投屏），改它的速率会跟平台抢焦点。
+    if (!canDrive()) return;
 
     const rate = Number(cfg.speed) || 1;
     if (Math.abs((v.playbackRate || 1) - rate) > 0.01) {
@@ -1383,9 +1473,9 @@
     CXP.log('任务点视频播放完成（' + CXP.fmt(v.duration) + '），请求切换下一节');
 
     if (window.top === window) {
-      if (CXP.nav) CXP.nav.goNext('video-ended');
+      if (CXP.nav) CXP.nav.goNext('video-ended', { task: true });
     } else {
-      CXP.toTop({ type: 'cmd', cmd: 'next', reason: 'video-ended' });
+      CXP.toTop({ type: 'cmd', cmd: 'next', reason: 'video-ended', task: true });
     }
   };
 
@@ -1394,6 +1484,8 @@
     v.__cxpBound = true;
 
     v.addEventListener('ratechange', () => {
+      // 只对任务点视频强制倍速；否则会改到页面上的课件/投屏播放器
+      if (!canDrive()) return;
       const rate = Number(CXP.cfg.video.speed) || 1;
       if (Math.abs(v.playbackRate - rate) > 0.01) {
         try { v.playbackRate = rate; } catch (_) {}
@@ -1404,6 +1496,7 @@
 
     v.addEventListener('pause', () => {
       if (!CXP.cfg.enabled) return;
+      if (!canDrive()) return;
       if (!CXP.cfg.video.autoPlay || !CXP.cfg.video.resumeOnPause) return;
       setTimeout(() => {
         if (!v.paused || v.ended) return;
@@ -1413,8 +1506,10 @@
     });
 
     v.addEventListener('timeupdate', () => report(v));
-    CXP.log('已接管 <video> 元素（' + (V.strong ? '任务点播放器' : '通用视频，不触发切章') +
-      '，时长 ' + CXP.fmt(v.duration) + '）');
+    CXP.log('已接管 <video>（' + (V.task ? '任务点视频' : '非任务点：只静音，不驱动播放/倍速') + '）');
+    v.addEventListener('loadedmetadata', () => {
+      CXP.log('视频时长 ' + CXP.fmt(v.duration) + ' · ' + (V.task ? '任务点' : '非任务点'));
+    }, { once: true });
   };
 
   /* ---------------- 主循环 ---------------- */
@@ -1441,21 +1536,26 @@
       if (v !== V.el) {
         V.el = v;
         V.strong = found.strong;
+        V.task = found.task;
         V.lastEndAt = 0;
         V.skipKey = '';
         V.skipNavLogged = false;
+        V.sawPlaying = false;
         bind(v);
       } else {
         V.strong = found.strong;
+        V.task = found.task;
       }
       apply(v);
+
+      if (!v.paused && !v.ended) V.sawPlaying = true;
 
       if (CXP.cfg.video.quizAuto) {
         const box = findQuizBox();
         if (box) { await answerQuiz(box); return; }
       }
 
-      if (v.paused && !v.ended && CXP.cfg.video.autoPlay) { await play(v); return; }
+      if (v.paused && !v.ended && CXP.cfg.video.autoPlay && canDrive()) { await play(v); return; }
 
       report(v);
 
@@ -2560,9 +2660,15 @@
 
   /* ---------------- 对外接口 ---------------- */
   /** 幂等登记：视频结束、面板按钮、重试都走这里；重复调用不会叠加 */
-  N.request = (reason) => {
+  N.request = (reason, opts) => {
     if (!CXP.cfg || !CXP.cfg.enabled || !CXP.cfg.nav.autoNext) return false;
     if (N.pending) return false;
+
+    // 视频触发的切章必须来自任务点视频（非任务点播放器播完不算）
+    if (reason === 'video-ended' && opts && opts.task === false) {
+      CXP.log('非任务点视频结束，不切章');
+      return false;
+    }
 
     // 自动触发只认章节学习页；面板手动触发不受限
     if (reason === 'video-ended' && CXP.pageKind && CXP.pageKind() !== 'study') {
@@ -2658,8 +2764,8 @@
   };
 
   /** 兼容旧调用点：登记并立刻跑一次 */
-  N.goNext = (reason) => {
-    const added = N.request(reason);
+  N.goNext = (reason, opts) => {
+    const added = N.request(reason, opts);
     const p = N.tick();
     if (p && typeof p.catch === 'function') p.catch(() => {});
     return added;
@@ -3187,7 +3293,7 @@
     const d = e.data;
     if (!d || d.__cxp !== 1) return;
     if (d.type !== 'cmd') return;
-    if (d.cmd === 'next' && CXP.nav) CXP.nav.goNext(d.reason || 'remote');
+    if (d.cmd === 'next' && CXP.nav) CXP.nav.goNext(d.reason || 'remote', { task: d.task });
     if (d.cmd === 'scroll' && CXP.quiz) CXP.quiz.scrollTo(d.idx);
     if (d.cmd === 'mark' && CXP.quiz) CXP.quiz.markAll(d.idx || []);
     if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();

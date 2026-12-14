@@ -61,7 +61,7 @@
     const d = e.data;
     if (!d || d.__cxp !== 1) return;
     if (d.type !== 'cmd') return;
-    if (d.cmd === 'next' && CXP.nav) CXP.nav.goNext(d.reason || 'remote');
+    if (d.cmd === 'next' && CXP.nav) CXP.nav.goNext(d.reason || 'remote', { task: d.task });
     if (d.cmd === 'scroll' && CXP.quiz) CXP.quiz.scrollTo(d.idx);
     if (d.cmd === 'mark' && CXP.quiz) CXP.quiz.markAll(d.idx || []);
     if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
