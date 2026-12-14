@@ -405,7 +405,17 @@ node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）
 node tools/browser-status.mjs  # 浏览器安装状态监控
+node tools/push-api.mjs        # git 传输不通时用 API 推送（GH_TOKEN=xxx）
 ```
+
+`git push` 报 `RPC failed` / `Connection was reset` / 连不上 443、但 `api.github.com` 能通时（校园网、代理、运营商常见），改用：
+
+```bash
+GH_TOKEN=xxx node tools/push-api.mjs --dry-run   # 先看会推哪些文件
+GH_TOKEN=xxx node tools/push-api.mjs             # 实际推送
+```
+
+它按 `git hash-object` 与远端 tree 比对，只上传内容有变化的 blob，删除也同步，不会覆盖远端其它文件。
 
 改选择器只动三处：`video.js` 的 `VIDEO_SELECTORS / PLAY_SELECTORS / QUIZ_SELECTORS`、`quiz.js` 的 `Q_SELECTORS`、`nav.js` 的 `NEXT_SELECTORS`。
 
