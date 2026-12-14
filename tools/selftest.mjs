@@ -427,6 +427,42 @@ sandbox.location.href = 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapte
 check('章节学习页接受切章请求', CXP.nav.request('video-ended'), true);
 CXP.nav.clear();
 
+/* ---------------- v1.4.7：填空写入 ---------------- */
+const makeBlankRoot = (makeInput) => ({
+  parentElement: null,
+  querySelectorAll: (sel) => (String(sel).indexOf('input') >= 0 ? [makeInput()] : [])
+});
+
+const makeInput = (extra) => Object.assign({
+  tagName: 'INPUT',
+  type: 'text',
+  value: '',
+  disabled: false,
+  isContentEditable: false,
+  isConnected: true,
+  getClientRects: () => [{ width: 100, height: 20 }],
+  focus() {},
+  blur() {},
+  dispatchEvent() { return true; }
+}, extra || {});
+
+check('没有输入框时 blanksOf 返回空', CXP.quiz.blanksOf(null).length, 0);
+check('找不到输入框时 fillBlanks 返回 false', CXP.quiz.fillBlanksOf(null, '答案'), false);
+
+const textInput = makeInput();
+check('普通 input 能写入', CXP.quiz.fillBlanksOf(makeBlankRoot(() => textInput), '甲'), true);
+check('写入后 value 正确', textInput.value, '甲');
+
+const editable = makeInput({ tagName: 'DIV', type: undefined, isContentEditable: true, textContent: '' });
+check('contenteditable 也能写入', CXP.quiz.fillBlanksOf(makeBlankRoot(() => editable), '乙'), true);
+check('contenteditable 写入内容正确', editable.textContent, '乙');
+
+const hiddenInput = makeInput({ type: 'hidden' });
+check('hidden input 不被当成填空框', CXP.quiz.blanksOf(makeBlankRoot(() => hiddenInput)).length, 0);
+
+const radioInput = makeInput({ type: 'radio' });
+check('radio 不被当成填空框', CXP.quiz.blanksOf(makeBlankRoot(() => radioInput)).length, 0);
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');

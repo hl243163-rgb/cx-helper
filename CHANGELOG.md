@@ -2,6 +2,24 @@
 
 本项目遵循语义化版本（`主.次.修订`）。所有时间均为本地发布日。
 
+## 1.4.7 · 修复「填空题答案取到了但写不进去」
+
+**症状**：日志显示 `[12] 答案写入失败：…`，答案明明拿到了，空里却是白的。
+
+**根因**：旧实现只认 `input[type=text]` / `input:not([type])` / `textarea`，并且要求元素**在题目容器内**且可见。部分皮肤（如 `studentstudyAjax` 的这套）把填空框做成富文本 `contenteditable`、或把答题区放在题目容器外层，于是 `blankInputs()` 返回空数组，`fillBlanks()` 直接 false。
+
+**修复**
+
+- 填空框识别改为多策略：`input` / `textarea` / `[contenteditable]` / `.tkInput` / `[class*="blank"|"tiankong"|"fill"]`，并用 `isBlank()` 排除 hidden / radio / checkbox / submit 等
+- 可见性不再一票否决：没有可见候选时退回全部候选（有的皮肤用透明 input 承载输入）
+- **写入支持富文本**：`contenteditable` 走 `textContent` + `InputEvent('input')` + `change` + `keyup`，普通输入框走 `value` + `input` + `change`
+- 写入后**回读校验**（`readBlank`），读不回来才算失败
+- 题目容器里找不到时，向父层扩一次，但**父层出现第二个题目标题就停止**，避免把答案灌进别的题
+- 失败时打印诊断：容器内 `input/textarea/contenteditable` 各几个，以及**整页**的数量——整页为 0 就直接说明"这不是真正的输入框"
+- 作答状态判定 `isAnswered` 同步改用同一套识别与 `readBlank`，否则填空写进去也不算"已作答"，永远不会提交
+
+**测试**：88 → 96 条（普通 input 写入、contenteditable 写入、hidden/radio 排除、无输入框返回空）
+
 ## 1.4.6 · 让"更新没生效"一眼可见
 
 **问题**：修完 bug 用户反馈"还是一样的"，日志文案却仍是上一版的——因为 `F5` 只刷新网页，不会让浏览器重新读取扩展目录，必须到扩展页点「重新加载」。外观上完全看不出跑的是哪一版。

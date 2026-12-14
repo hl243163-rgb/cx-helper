@@ -5,7 +5,7 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.4.6
+// @version      1.4.7
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
@@ -34,7 +34,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.4.6';
+  CXP.VERSION = '1.4.7';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -1714,22 +1714,120 @@
     return false;
   };
 
-  const blankInputs = (li) => CXP.qa('input[type=text], input:not([type]), textarea', li)
-    .filter((el) => !el.disabled && el.type !== 'hidden' && CXP.isVisible(el));
+  /* ---------------- 填空框识别（多策略）---------------- */
+  /* 学习通的填空框有几种形态：普通 input、textarea，以及富文本 contenteditable。
+     另外有些皮肤把答题区放在题目容器外层，所以找不到时会向外层再找一次。 */
+  const NON_BLANK_TYPES = ['hidden', 'radio', 'checkbox', 'submit', 'button', 'file', 'image', 'reset'];
 
-  const fillBlanks = (li, answer) => {
-    const blanks = blankInputs(li);
-    if (!blanks.length) return false;
+  const isBlank = (el) => {
+    if (!el || !el.tagName) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName.toUpperCase();
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
+    if (el.disabled) return false;
+    const type = String(el.type || 'text').toLowerCase();
+    return NON_BLANK_TYPES.indexOf(type) < 0;
+  };
 
-    const parts = String(answer).split(/[|｜;；\n]+/).map((s) => s.trim()).filter(Boolean);
-    blanks.forEach((el, i) => {
-      const val = parts[i] != null ? parts[i] : parts[0] || '';
-      el.focus();
-      el.value = val;
+  const collectBlanks = (root) => {
+    if (!root) return [];
+    const found = [];
+    const add = (el) => { if (isBlank(el) && found.indexOf(el) < 0) found.push(el); };
+
+    CXP.qa('input, textarea', root).forEach(add);
+    CXP.qa('[contenteditable="true"], [contenteditable=""]', root).forEach(add);
+    // 学习通常见类名（有的皮肤用 div 当输入框）
+    CXP.qa('.tkInput, [class*="blank"], [class*="tiankong"], [class*="fill"]', root).forEach(add);
+    return found;
+  };
+
+  const blankInputs = (li) => {
+    const all = collectBlanks(li);
+    if (!all.length) return [];
+    const visible = all.filter((el) => CXP.isVisible(el));
+    return visible.length ? visible : all;
+  };
+
+  const readBlank = (el) => (el.isContentEditable ? String(el.textContent || '') : String(el.value || ''));
+
+  const writeBlank = (el, value) => {
+    try { el.focus(); } catch (_) {}
+
+    if (el.isContentEditable) {
+      el.textContent = value;
+      try {
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: value, inputType: 'insertText' }));
+      } catch (_) {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      try { el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' })); } catch (_) {}
+    } else {
+      el.value = value;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.blur();
+    }
+
+    try { el.blur(); } catch (_) {}
+    return readBlank(el).trim().length > 0;
+  };
+
+  /** 统一入口：题目容器里找不到就向外找，但只在"父层仍只有这一道题"时才扩，
+      避免跨到题目列表层、把答案灌进别的题 */
+  const QUESTION_TITLE_SEL = '.Zy_TItle, .mark_name, .timu, h3';
+
+  const resolveBlanks = (li) => {
+    if (!li) return [];
+    const direct = blankInputs(li);
+    if (direct.length) return direct;
+
+    let node = li;
+    for (let depth = 0; depth < 2 && node && node.parentElement; depth++) {
+      const parent = node.parentElement;
+      const titles = CXP.qa(QUESTION_TITLE_SEL, parent);
+      if (titles.length > 1) break;   // 已到题目列表层，停止外扩
+      const found = blankInputs(parent);
+      if (found.length) return found;
+      node = parent;
+    }
+    return [];
+  };
+
+  const countBlanks = (root) => {
+    if (!root) return { input: 0, textarea: 0, editable: 0 };
+    const list = CXP.qa('input, textarea, [contenteditable="true"], [contenteditable=""]', root);
+    return list.reduce((acc, el) => {
+      const tag = String(el.tagName || '').toUpperCase();
+      if (el.isContentEditable) acc.editable++;
+      else if (tag === 'TEXTAREA') acc.textarea++;
+      else if (tag === 'INPUT') acc.input++;
+      return acc;
+    }, { input: 0, textarea: 0, editable: 0 });
+  };
+
+  const fillBlanks = (li, answer) => {
+    const blanks = resolveBlanks(li);
+    if (!blanks.length) {
+      const c = countBlanks(li);
+      CXP.log('[填空] 没找到可写入的输入框（容器内 input=' + c.input + ' textarea=' + c.textarea +
+        ' contenteditable=' + c.editable + '）', 'warn');
+      const page = countBlanks(document.body);
+      CXP.log('[填空] 整页输入框数：input=' + page.input + ' textarea=' + page.textarea +
+        ' contenteditable=' + page.editable + '（若整页为 0，说明这不是真正的输入框）', 'warn');
+      return false;
+    }
+
+    const parts = String(answer).split(/[|｜;；\n]+/).map((s) => s.trim()).filter(Boolean);
+    let written = 0;
+    blanks.forEach((el, i) => {
+      const val = parts[i] != null ? parts[i] : (parts[0] || '');
+      if (writeBlank(el, val)) written++;
     });
+
+    if (!written) {
+      CXP.log('[填空] 找到 ' + blanks.length + ' 个输入框但写入没生效', 'warn');
+      return false;
+    }
     return true;
   };
 
@@ -1842,8 +1940,8 @@
     const blocks = readOptions(li);
     if (blocks.length) return blocks.some(isChosen);
 
-    const blanks = blankInputs(li);
-    if (blanks.length) return blanks.every((el) => String(el.value || '').trim().length > 0);
+    const blanks = resolveBlanks(li);
+    if (blanks.length) return blanks.every((el) => readBlank(el).trim().length > 0);
 
     return false;
   };
@@ -2177,6 +2275,8 @@
   Q.mapAnswer = mapAnswer;
   Q.readOptionsOf = (li) => readOptions(li);
   Q.isAnsweredOf = isAnswered;
+  Q.blanksOf = resolveBlanks;
+  Q.fillBlanksOf = fillBlanks;
   Q.findSubmitButton = findSubmitButton;
 })();
 

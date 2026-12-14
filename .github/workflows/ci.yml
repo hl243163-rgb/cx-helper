@@ -20,7 +20,7 @@ jobs:
       - name: 校验 manifest 与引用文件
         run: node tools/validate.mjs
 
-      - name: 逻辑自检（88 条断言）
+      - name: 逻辑自检（96 条断言）
         run: node tools/selftest.mjs
 
       - name: 构建 userscript

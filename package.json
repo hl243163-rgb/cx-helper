@@ -1,6 +1,6 @@
 {
   "name": "cx-helper",
-  "version": "1.4.6",
+  "version": "1.4.7",
   "private": true,
   "description": "xeit 出品的学习通网课助手：视频自动播放/倍速、三通道答题、答案采集、考试复核守卫",
   "license": "MIT",

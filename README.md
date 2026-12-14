@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.6-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.7-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-88%2F88-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-96%2F96-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：88/88
+模块加载：12/12    断言通过：96/96
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -329,6 +329,24 @@ CX Helper v1.4.6 启动（扩展清单 v1.4.6）· mooc1.chaoxing.com/mycourse/s
 ```
 
 两者不一致时会多一条红字：`页面代码 v1.4.5 与扩展清单 v1.4.6 不一致，请在 edge://extensions 点「重新加载」后再刷新本页`。
+
+**Q：填空题答案取到了，但空里还是白的？**
+
+1.4.7 修掉了。以前只认可见的 `input[type=text]`，遇到富文本填空（`contenteditable`）或答题区在题目容器外层时就找不到输入框，直接判"写入失败"。现在：
+
+- 识别 `input` / `textarea` / `contenteditable` / `.tkInput` 等多种形态
+- 富文本用 `textContent` + `input`/`change`/`keyup` 事件写入
+- 写完**回读校验**，读不回来才算失败
+- "已作答"判定用同一套识别，所以填空写进去能正常计入进度、正常触发提交
+
+如果日志出现：
+
+```
+[填空] 没找到可写入的输入框（容器内 input=0 textarea=0 contenteditable=0）
+[填空] 整页输入框数：input=0 textarea=0 contenteditable=0（若整页为 0，说明这不是真正的输入框）
+```
+
+说明这套皮肤不是用输入框承载答案（可能是画布/自绘编辑器），把这两行发我，我按你的 DOM 再加一种写入策略。
 
 **Q：两个视频之间来回跳 / 一直抢播放？**
 
@@ -423,7 +441,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 88 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 96 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）
