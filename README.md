@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.9-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.0-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-101%2F101-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-107%2F107-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：101/101
+模块加载：12/12    断言通过：107/107
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -329,6 +329,38 @@ CX Helper v1.4.6 启动（扩展清单 v1.4.6）· mooc1.chaoxing.com/mycourse/s
 ```
 
 两者不一致时会多一条红字：`页面代码 v1.4.5 与扩展清单 v1.4.6 不一致，请在 edge://extensions 点「重新加载」后再刷新本页`。
+
+**Q：PPT / 文档类任务点不会自己往下走？**
+
+1.5.0 修掉了。旧版 `reader.js` 靠 URL 关键字（`pdf|ppt|doc`）判断，而课件地址是 `pan-yz.chaoxing.com/m-screen/v2/file_<id>`，一个关键字都不含 → 模块从未启动。
+
+现在改为**按页面内容判断**，并且默认开启：
+
+- 检测 `iframe[src*="pan-yz|m-screen|office|pdf|viewer"]` 或可滚容器
+- 每次滚动 240px（原来是 12px，一页 PPT 都翻不完）
+- 滚到底后点该任务点区域内最近的「下一页 / 继续 / 播放」按钮
+
+设置页可调：`reader.autoScroll`、`reader.scrollStep`。
+
+**Q：章节做完了不自动下一节？**
+
+1.5.0 起不再只依赖"视频播完"。`nav.watchDone()` 每 3 秒检查：本页所有 `.ans-attach-ct/.ans-job` 都含「任务点已完成」时切下一节；没有任务点容器时看页面文案。进页面先等 4 秒，避免瞬间连跳。
+
+日志会写 `本页任务点已全部完成，准备切下一节`。
+
+**Q：怎么知道插件在本页到底看到了什么？**
+
+面板点 **「扫描本页」**，日志会输出：
+
+```
+[扫描] 页面：study · mooc1.chaoxing.com/mycourse/studentstudy?chapterId=...
+[扫描] iframe：pan-yz.chaoxing.com/m-screen/v2/file_9543e1...（跨域，只能外层驱动）
+[扫描] 可滚容器：div.docArea 320/1860 | div.content 0/640
+[扫描] 任务点块：3 个，其中已完成 1 个
+[扫描] 翻页按钮：「下一页」a.nextPage
+```
+
+把这几行发我，就能精确知道该改哪里。
 
 **Q：题库里的答案是错的 / 题干答案错配怎么办？**
 
@@ -483,7 +515,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 101 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 107 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

@@ -5,7 +5,7 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.4.9
+// @version      1.5.0
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
@@ -34,7 +34,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.4.9';
+  CXP.VERSION = '1.5.0';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -393,8 +393,8 @@
     },
 
     reader: {
-      autoScroll: false,   // 文档/PPT 任务点自动滚动
-      scrollStep: 12       // 每次滚动像素
+      autoScroll: true,    // 文档/PPT 任务点：自动滚动 + 到底后点翻页
+      scrollStep: 240      // 每次滚动像素（原 12 太慢，PPT 一页都翻不完）
     },
 
     /* AI 兜底：默认指向 DeepSeek，填 Key 即可用 */
@@ -2772,7 +2772,8 @@
     running: false,
     gaveUpAt: 0,       // 放弃时间：短时间内别再来一轮
     history: [],       // 最近一小时的切换时间戳
-    count: 0
+    count: 0,
+    startedAt: Date.now()   // 进入页面的时间：任务点完成判定要等几秒再动手
   });
 
   const NEXT_SELECTORS = [
@@ -2949,6 +2950,38 @@
   };
 
   /** 每 2s 由 boot 调用：有 pending 且到点就尝试，失败按间隔重试 */
+  /* ---------------- 任务点完成即切下一节（覆盖视频/文档/PPT/测验所有类型）----------------
+     原先只有"视频播完"一个触发源，PPT 与文档类任务点永远推不动。 */
+  const DONE_MARK = '任务点已完成';
+
+  N.doneFiredFor = '';
+
+  N.allTasksDone = () => {
+    const blocks = CXP.qa('.ans-attach-ct, .ans-job');
+    if (blocks.length) {
+      return blocks.every((b) => CXP.text(b).indexOf(DONE_MARK) >= 0);
+    }
+    // 没有任务点容器时，退化看页面文案（单任务点章节常见）
+    return CXP.text(document.body).indexOf(DONE_MARK) >= 0;
+  };
+
+  N.watchDone = () => {
+    if (!CXP.cfg || !CXP.cfg.enabled || !CXP.cfg.nav.autoNext) return;
+    if (CXP.pageKind && CXP.pageKind() !== 'study') return;
+    if (!N.allTasksDone()) {
+      N.doneFiredFor = '';
+      return;
+    }
+
+    const key = location.href;
+    if (N.doneFiredFor === key) return;
+    if (Date.now() - N.startedAt < 4000) return;   // 刚进页面先等 4 秒，避免瞬间连跳
+
+    N.doneFiredFor = key;
+    CXP.log('本页任务点已全部完成，准备切下一节');
+    N.goNext('task-done');
+  };
+
   N.tick = async () => {
     const p = N.pending;
     if (!p || N.running) return;
@@ -2999,49 +3032,157 @@
 })();
 
 /* ===================== src/content/modules/reader.js ===================== */
-/* CX Helper · 阅读类任务点：文档/PPT/PDF 阅读器缓慢自动滚动（默认关闭） */
+/* CX Helper · 文档/PPT 任务点：自动翻页、滚动与结构扫描
+   原先按 URL 关键字（pdf/ppt/doc）判断，学习通的课件却是
+   pan-yz.chaoxing.com/m-screen/v2/file_<id>，永远匹配不上，模块形同虚设。
+   现在改为按"页面里有没有文档播放器"判断，并提供 scan() 输出真实结构。 */
 (() => {
   const CXP = window.CXP;
   if (CXP.__readerReady) return;
   CXP.__readerReady = true;
 
-  const READER_URL = /pdf|ppt|doc|reader|book|office|document/i;
+  const DOC_IFRAME = /pan-yz|m-screen|office|pdf|ppt|document|viewer|ananas\/modules\/pdf/i;
+  const PAGING_TEXT = /下一页|下一张|下一节|继续|播放|开始学习/;
 
-  const R = (CXP.reader = { atBottom: false });
+  const R = (CXP.reader = { atBottom: false, lastScan: [], scanning: false });
+  CXP.doc = R;
 
-  R.stripDrop = () => {
-    // 少数阅读器用 #panView 这种内部滚动容器，优先取它
-    const inner = CXP.q('#panView, .panView, .viewer-container, .doc-viewer');
-    return inner || null;
+  const isStudy = () => (CXP.pageKind ? CXP.pageKind() === 'study' : false);
+
+  const docFrames = () => CXP.qa('iframe').filter((frame) => {
+    const src = String(frame.getAttribute('src') || '');
+    return !!src && DOC_IFRAME.test(src);
+  });
+
+  const isScrollable = (el) => {
+    try {
+      if (!el || !el.clientHeight) return false;
+      if (el.scrollHeight - el.clientHeight < 80) return false;
+      const oy = getComputedStyle(el).overflowY;
+      return oy === 'auto' || oy === 'scroll';
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const scrollables = () => {
+    const roots = CXP.qa('.ans-attach-ct, .ans-job, .docArea, #docContainer, .docBox, .txtBox, #content, .content');
+    const pool = roots.length ? roots : [document.body];
+    const out = [];
+    pool.forEach((root) => {
+      CXP.qa('div, section, article, main', root).forEach((el) => {
+        if (isScrollable(el) && out.indexOf(el) < 0) out.push(el);
+      });
+    });
+    return out;
+  };
+
+  /** 只在文档播放器附近找翻页按钮，避免点到别处的"下一页" */
+  const pagingButtons = () => {
+    const areas = docFrames().length ? docFrames() : scrollables();
+    const hosts = areas
+      .map((el) => (el.closest ? (el.closest('.ans-attach-ct, .ans-job') || el.parentElement) : null))
+      .filter(Boolean);
+    const pool = hosts.length ? hosts : [document.body];
+
+    const out = [];
+    pool.forEach((host) => {
+      CXP.qa('a, button, div[role=button], span', host).forEach((el) => {
+        const text = CXP.text(el);
+        if (!text || text.length > 8) return;
+        if (!PAGING_TEXT.test(text)) return;
+        if (out.indexOf(el) < 0) out.push(el);
+      });
+    });
+    return out;
+  };
+
+  const describe = (el) => {
+    if (!el || !el.tagName) return '?';
+    const cls = typeof el.className === 'string' && el.className.trim()
+      ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.')
+      : '';
+    return el.tagName.toLowerCase() + cls;
   };
 
   R.tick = () => {
-    if (!CXP.cfg || !CXP.cfg.enabled || !CXP.cfg.reader.autoScroll) return;
-    if (!READER_URL.test(location.href)) return;
+    if (!CXP.cfg || !CXP.cfg.enabled) return;
+    if (!CXP.cfg.reader || !CXP.cfg.reader.autoScroll) return;
+    if (!isStudy()) return;
 
-    const box = R.stripDrop();
-    if (box) {
+    const boxes = scrollables();
+    if (boxes.length) {
+      const box = boxes[0];
       const max = box.scrollHeight - box.clientHeight;
-      if (max <= 100) return;
-      if (box.scrollTop >= max - 4) { R.atBottom = true; return; }
-      box.scrollTop += Number(CXP.cfg.reader.scrollStep) || 12;
-      return;
+      if (max > 40) {
+        if (box.scrollTop >= max - 4) {
+          R.atBottom = true;
+        } else {
+          box.scrollTop = Math.min(max, box.scrollTop + (Number(CXP.cfg.reader.scrollStep) || 240));
+          R.atBottom = false;
+          return;
+        }
+      }
     }
 
-    const doc = document.scrollingElement || document.documentElement;
-    if (!doc) return;
-    const max = doc.scrollHeight - window.innerHeight;
-    if (max <= 150) return;
-    if (doc.scrollTop >= max - 4) { R.atBottom = true; return; }
-    window.scrollBy(0, Number(CXP.cfg.reader.scrollStep) || 12);
+    // 滚动到底（或本来就没有可滚容器）后，尝试点翻页按钮推进 PPT
+    if (!R.atBottom) return;
+    const btns = pagingButtons();
+    const next = btns.filter((b) => !/上一|返回|退出/.test(CXP.text(b)))[0];
+    if (next && !CXP.cooldown('doc-page', 2500)) {
+      try { next.click(); } catch (_) {}
+      CXP.log('文档任务点：点击「' + CXP.text(next).slice(0, 6) + '」翻页');
+    }
+  };
+
+  /* ---------------- 结构扫描：把真实 DOM 打出来，便于对症 ---------------- */
+  R.scan = () => {
+    const lines = [];
+    lines.push('页面：' + (CXP.pageKind ? CXP.pageKind() : '?') + ' · ' + location.href.replace(/^https?:\/\//, '').slice(0, 90));
+
+    const frames = docFrames();
+    if (frames.length) {
+      frames.forEach((f) => {
+        const src = String(f.getAttribute('src') || '');
+        let sameOrigin = false;
+        try { sameOrigin = !!f.contentDocument; } catch (_) {}
+        lines.push('iframe：' + src.replace(/^https?:\/\//, '').slice(0, 80) +
+          '（' + (sameOrigin ? '同源，可直接操作' : '跨域，只能外层驱动') + '）');
+      });
+    } else {
+      lines.push('iframe：无');
+    }
+
+    const boxes = scrollables();
+    lines.push('可滚容器：' + (boxes.length
+      ? boxes.slice(0, 3).map((b) => describe(b) + ' ' + Math.round(b.scrollTop) + '/' +
+        Math.round(b.scrollHeight - b.clientHeight)).join(' | ')
+      : '无'));
+
+    const tasks = CXP.qa('.ans-attach-ct, .ans-job');
+    if (tasks.length) {
+      const done = tasks.filter((t) => CXP.text(t).indexOf('任务点已完成') >= 0).length;
+      lines.push('任务点块：' + tasks.length + ' 个，其中已完成 ' + done + ' 个');
+    } else {
+      lines.push('任务点块：未匹配 .ans-attach-ct/.ans-job（页面文案含「任务点已完成」：' +
+        (CXP.text(document.body).indexOf('任务点已完成') >= 0 ? '是' : '否') + '）');
+    }
+
+    const btns = pagingButtons();
+    lines.push('翻页按钮：' + (btns.length
+      ? btns.slice(0, 5).map((b) => '「' + CXP.text(b).slice(0, 6) + '」' + describe(b)).join(' ')
+      : '无'));
+
+    R.lastScan = lines;
+    lines.forEach((l) => CXP.log('[扫描] ' + l));
+    return lines;
   };
 
   setInterval(() => {
-    if (!CXP.cooldown('reader-tick', 110)) return;
+    if (!CXP.cooldown('reader-tick', 300)) return;
     try { R.tick(); } catch (_) {}
-  }, 100);
+  }, 200);
 })();
-
 
 /* ===================== src/content/ui/panel.js ===================== */
 /* CX Helper · 悬浮面板（仅顶层窗口；子 frame 通过 postMessage 上报日志与状态） */
@@ -3342,6 +3483,7 @@
           '<button id="cxp-submit" title="直接点本页的提交/交卷按钮">立即提交</button>' +
           '<button id="cxp-collect" title="抓取本页已批改题目与正确答案入库">抓答案</button>' +
           '<button id="cxp-batch" title="在作业/考试列表页启动，自动遍历回看页采集">批量采集</button>' +
+          '<button id="cxp-scan" title="扫描本页文档/PPT 结构，输出可滚容器、iframe、翻页按钮">扫描本页</button>' +
         '</div>' +
       '</div>';
 
@@ -3401,6 +3543,12 @@
       if (st) await CXP.collector.batch.stop();
       else await CXP.collector.batch.start();
       updateBatchLabel();
+    });
+
+    root.querySelector('#cxp-scan').addEventListener('click', () => {
+      if (!CXP.reader || !CXP.reader.scan) return CXP.log('扫描模块未加载', 'warn');
+      CXP.log('开始扫描本页结构…');
+      try { CXP.reader.scan(); } catch (e) { CXP.log('扫描失败：' + e.message, 'error'); }
     });
 
     /* 拖动 */
@@ -3542,6 +3690,14 @@
       if (p && typeof p.catch === 'function') p.catch(() => {});
     } catch (_) {}
   }, 2000);
+
+  /* 任务点完成监测：PPT/文档/测验类任务点没有"视频播完"事件，
+     靠这条循环在所有任务点都显示已完成时切下一节 */
+  setInterval(() => {
+    try {
+      if (CXP.nav && CXP.nav.watchDone) CXP.nav.watchDone();
+    } catch (_) {}
+  }, 3000);
 
   /* 顶层指令：切章、复核定位、批量标黄、答题/提交 */
   window.addEventListener('message', (e) => {

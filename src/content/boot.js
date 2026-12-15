@@ -83,6 +83,14 @@
     } catch (_) {}
   }, 2000);
 
+  /* 任务点完成监测：PPT/文档/测验类任务点没有"视频播完"事件，
+     靠这条循环在所有任务点都显示已完成时切下一节 */
+  setInterval(() => {
+    try {
+      if (CXP.nav && CXP.nav.watchDone) CXP.nav.watchDone();
+    } catch (_) {}
+  }, 3000);
+
   /* 顶层指令：切章、复核定位、批量标黄、答题/提交 */
   window.addEventListener('message', (e) => {
     const d = e.data;

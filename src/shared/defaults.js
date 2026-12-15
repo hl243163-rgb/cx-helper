@@ -48,8 +48,8 @@
     },
 
     reader: {
-      autoScroll: false,   // 文档/PPT 任务点自动滚动
-      scrollStep: 12       // 每次滚动像素
+      autoScroll: true,    // 文档/PPT 任务点：自动滚动 + 到底后点翻页
+      scrollStep: 240      // 每次滚动像素（原 12 太慢，PPT 一页都翻不完）
     },
 
     /* AI 兜底：默认指向 DeepSeek，填 Key 即可用 */

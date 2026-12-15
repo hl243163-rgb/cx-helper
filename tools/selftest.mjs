@@ -501,6 +501,20 @@ check('打开本地题库后能命中', bankHit && bankHit.source, '本地题库
 
 check('bank.enabled 默认开启', sandbox.CX_DEFAULTS.bank.enabled, true);
 
+/* ---------------- v1.5.0：文档/PPT 自动刷 + 任务点完成即切章 ---------------- */
+check('reader.scan 返回诊断行', Array.isArray(CXP.reader.scan()), true);
+check('reader.scan 含 iframe 行',
+  CXP.reader.scan().some((l) => l.indexOf('iframe') >= 0), true);
+check('reader.scan 含可滚容器行',
+  CXP.reader.scan().some((l) => l.indexOf('可滚容器') >= 0), true);
+
+check('reader.autoScroll 默认开启', sandbox.CX_DEFAULTS.reader.autoScroll, true);
+check('reader.scrollStep 提高到 240', sandbox.CX_DEFAULTS.reader.scrollStep, 240);
+
+/* 任务点完成判定：无任务点块时看页面文案 */
+CXP.cfg.nav = { autoNext: true, delayMs: 6000, maxPerHour: 60, maxRetries: 4, retryDelayMs: 5000 };
+check('没有「任务点已完成」时不判完成', CXP.nav.allTasksDone(), false);
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');

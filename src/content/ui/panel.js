@@ -296,6 +296,7 @@
           '<button id="cxp-submit" title="直接点本页的提交/交卷按钮">立即提交</button>' +
           '<button id="cxp-collect" title="抓取本页已批改题目与正确答案入库">抓答案</button>' +
           '<button id="cxp-batch" title="在作业/考试列表页启动，自动遍历回看页采集">批量采集</button>' +
+          '<button id="cxp-scan" title="扫描本页文档/PPT 结构，输出可滚容器、iframe、翻页按钮">扫描本页</button>' +
         '</div>' +
       '</div>';
 
@@ -355,6 +356,12 @@
       if (st) await CXP.collector.batch.stop();
       else await CXP.collector.batch.start();
       updateBatchLabel();
+    });
+
+    root.querySelector('#cxp-scan').addEventListener('click', () => {
+      if (!CXP.reader || !CXP.reader.scan) return CXP.log('扫描模块未加载', 'warn');
+      CXP.log('开始扫描本页结构…');
+      try { CXP.reader.scan(); } catch (e) { CXP.log('扫描失败：' + e.message, 'error'); }
     });
 
     /* 拖动 */

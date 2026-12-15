@@ -11,7 +11,8 @@
     running: false,
     gaveUpAt: 0,       // 放弃时间：短时间内别再来一轮
     history: [],       // 最近一小时的切换时间戳
-    count: 0
+    count: 0,
+    startedAt: Date.now()   // 进入页面的时间：任务点完成判定要等几秒再动手
   });
 
   const NEXT_SELECTORS = [
@@ -188,6 +189,38 @@
   };
 
   /** 每 2s 由 boot 调用：有 pending 且到点就尝试，失败按间隔重试 */
+  /* ---------------- 任务点完成即切下一节（覆盖视频/文档/PPT/测验所有类型）----------------
+     原先只有"视频播完"一个触发源，PPT 与文档类任务点永远推不动。 */
+  const DONE_MARK = '任务点已完成';
+
+  N.doneFiredFor = '';
+
+  N.allTasksDone = () => {
+    const blocks = CXP.qa('.ans-attach-ct, .ans-job');
+    if (blocks.length) {
+      return blocks.every((b) => CXP.text(b).indexOf(DONE_MARK) >= 0);
+    }
+    // 没有任务点容器时，退化看页面文案（单任务点章节常见）
+    return CXP.text(document.body).indexOf(DONE_MARK) >= 0;
+  };
+
+  N.watchDone = () => {
+    if (!CXP.cfg || !CXP.cfg.enabled || !CXP.cfg.nav.autoNext) return;
+    if (CXP.pageKind && CXP.pageKind() !== 'study') return;
+    if (!N.allTasksDone()) {
+      N.doneFiredFor = '';
+      return;
+    }
+
+    const key = location.href;
+    if (N.doneFiredFor === key) return;
+    if (Date.now() - N.startedAt < 4000) return;   // 刚进页面先等 4 秒，避免瞬间连跳
+
+    N.doneFiredFor = key;
+    CXP.log('本页任务点已全部完成，准备切下一节');
+    N.goNext('task-done');
+  };
+
   N.tick = async () => {
     const p = N.pending;
     if (!p || N.running) return;
