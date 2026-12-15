@@ -11,7 +11,7 @@
     'exam.guard', 'exam.autoAnswer',
     'ai.enabled', 'ai.provider', 'ai.baseUrl', 'ai.apiKey', 'ai.model', 'ai.batchSize',
     'tiku.enabled', 'tiku.url', 'tiku.method', 'tiku.body',
-    'bank.preferNew',
+    'bank.enabled', 'bank.preferNew',
     'fuzzyThreshold'
   ];
 

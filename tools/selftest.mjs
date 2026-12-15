@@ -485,6 +485,22 @@ check('受控组件：原生 setter 能绕过拦截写入',
   CXP.quiz.fillBlanksOf(makeBlankRoot(() => controlled), '丙'), true);
 check('受控组件写入后回读到值', controlled.__native, '丙');
 
+/* ---------------- v1.4.9：本地题库总开关 ---------------- */
+const QUESTION_X = '液压泵的排量是指什么';
+CXP.cfg.fuzzyThreshold = 0.82;
+CXP.cfg.tiku = { enabled: false };
+CXP.bank.items = [{ q: QUESTION_X, answer: 'A', course: '', type: '单选' }];
+
+CXP.cfg.bank = { enabled: false };
+check('关掉本地题库后不参与匹配',
+  await CXP.solver.solveOne({ question: QUESTION_X, course: '' }), null);
+
+CXP.cfg.bank = { enabled: true };
+const bankHit = await CXP.solver.solveOne({ question: QUESTION_X, course: '' });
+check('打开本地题库后能命中', bankHit && bankHit.source, '本地题库');
+
+check('bank.enabled 默认开启', sandbox.CX_DEFAULTS.bank.enabled, true);
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');

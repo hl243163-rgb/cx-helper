@@ -4,7 +4,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.4.8';
+  CXP.VERSION = '1.4.9';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};

@@ -43,6 +43,19 @@
 
   if (!CXP.cfg.enabled) CXP.log('总开关处于关闭状态，仅显示面板', 'warn');
 
+  /* AI 兜底配置体检：开了 AI 却没填 Key 是最常见的"答不出来"原因 */
+  if (CXP.cfg.ai && CXP.cfg.ai.enabled) {
+    if (!String(CXP.cfg.ai.apiKey || '').trim()) {
+      CXP.log('AI 已开启但 API Key 为空：题目只会在本地题库/外部题库里找，未命中就直接跳过。' +
+        '去设置页填 Key（DeepSeek: https://api.deepseek.com/v1 + deepseek-chat）', 'error');
+    } else if (CXP.cfg.bank && CXP.cfg.bank.enabled !== false) {
+      CXP.log('提示：本地题库仍参与匹配，题库里的错误答案会优先于 AI。题库内容不可靠时，' +
+        '到设置页把「启用本地题库」关掉', 'warn');
+    }
+  } else {
+    CXP.log('AI 兜底未开启：题库没命中的题会被跳过（设置页可开）', 'warn');
+  }
+
   /* 视频循环：1.5s 一次 */
   setInterval(() => {
     try {

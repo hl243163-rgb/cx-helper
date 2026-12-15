@@ -21,18 +21,23 @@
    * 单题求解：只走本地题库 + 外部题库，未命中返回 null（留给批量 AI）
    * @param {{question:string, kind?:string, options?:string[]}} item
    */
+  /** 本地题库是否参与匹配：关掉后整条链路直接走外部题库 / AI */
+  const bankOn = () => !(CXP.cfg && CXP.cfg.bank && CXP.cfg.bank.enabled === false);
+
   S.solveOne = async (item) => {
     const question = item.question || '';
     const key = keyOf(question);
     if (!question || !key) return null;
     if (cache.has(key)) return cache.get(key);
 
-    const hit = CXP.bank.find(question, item.course || '');
-    if (hit && hit.answer) {
-      S.stats.bank++;
-      const r = { answer: hit.answer, source: '本地题库', score: hit.score, course: hit.course };
-      cache.set(key, r);
-      return r;
+    if (bankOn()) {
+      const hit = CXP.bank.find(question, item.course || '');
+      if (hit && hit.answer) {
+        S.stats.bank++;
+        const r = { answer: hit.answer, source: '本地题库', score: hit.score, course: hit.course };
+        cache.set(key, r);
+        return r;
+      }
     }
 
     if (CXP.cfg.tiku && CXP.cfg.tiku.enabled) {

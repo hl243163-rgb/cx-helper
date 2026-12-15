@@ -59,6 +59,8 @@
 
     <section>
       <h3>课程题库 <b id="courseTotal">0</b> 条 / <b id="courseCount">0</b> 门</h3>
+      <label class="row"><span>启用本地题库</span><input type="checkbox" id="bank.enabled" /></label>
+      <p class="hint">关掉后本地题库<b>完全不参与</b>，答案全部来自外部题库或 AI——题库内容有错配时用这个开关最省事，不用逐门取消勾选。</p>
       <label class="row"><span>本次导入归入课程</span><input type="text" id="importCourse" placeholder="留空则用文件名或 JSON 的 course" /></label>
       <label class="row"><span>答案冲突时采用新答案</span><input type="checkbox" id="bank.preferNew" /></label>
       <div id="courseList" class="courses"></div>

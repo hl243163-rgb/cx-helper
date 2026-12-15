@@ -5,7 +5,7 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.4.8
+// @version      1.4.9
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
@@ -34,7 +34,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.4.8';
+  CXP.VERSION = '1.4.9';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -388,6 +388,7 @@
     },
 
     bank: {
+      enabled: true,      // 关掉 = 本地题库完全不参与匹配，全部交给外部题库/AI
       preferNew: false    // 导入时答案冲突：true=用新答案覆盖，false=保留旧答案并记冲突
     },
 
@@ -928,18 +929,23 @@
    * 单题求解：只走本地题库 + 外部题库，未命中返回 null（留给批量 AI）
    * @param {{question:string, kind?:string, options?:string[]}} item
    */
+  /** 本地题库是否参与匹配：关掉后整条链路直接走外部题库 / AI */
+  const bankOn = () => !(CXP.cfg && CXP.cfg.bank && CXP.cfg.bank.enabled === false);
+
   S.solveOne = async (item) => {
     const question = item.question || '';
     const key = keyOf(question);
     if (!question || !key) return null;
     if (cache.has(key)) return cache.get(key);
 
-    const hit = CXP.bank.find(question, item.course || '');
-    if (hit && hit.answer) {
-      S.stats.bank++;
-      const r = { answer: hit.answer, source: '本地题库', score: hit.score, course: hit.course };
-      cache.set(key, r);
-      return r;
+    if (bankOn()) {
+      const hit = CXP.bank.find(question, item.course || '');
+      if (hit && hit.answer) {
+        S.stats.bank++;
+        const r = { answer: hit.answer, source: '本地题库', score: hit.score, course: hit.course };
+        cache.set(key, r);
+        return r;
+      }
     }
 
     if (CXP.cfg.tiku && CXP.cfg.tiku.enabled) {
@@ -3496,6 +3502,19 @@
   }
 
   if (!CXP.cfg.enabled) CXP.log('总开关处于关闭状态，仅显示面板', 'warn');
+
+  /* AI 兜底配置体检：开了 AI 却没填 Key 是最常见的"答不出来"原因 */
+  if (CXP.cfg.ai && CXP.cfg.ai.enabled) {
+    if (!String(CXP.cfg.ai.apiKey || '').trim()) {
+      CXP.log('AI 已开启但 API Key 为空：题目只会在本地题库/外部题库里找，未命中就直接跳过。' +
+        '去设置页填 Key（DeepSeek: https://api.deepseek.com/v1 + deepseek-chat）', 'error');
+    } else if (CXP.cfg.bank && CXP.cfg.bank.enabled !== false) {
+      CXP.log('提示：本地题库仍参与匹配，题库里的错误答案会优先于 AI。题库内容不可靠时，' +
+        '到设置页把「启用本地题库」关掉', 'warn');
+    }
+  } else {
+    CXP.log('AI 兜底未开启：题库没命中的题会被跳过（设置页可开）', 'warn');
+  }
 
   /* 视频循环：1.5s 一次 */
   setInterval(() => {

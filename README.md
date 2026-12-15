@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.4.8-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.9-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-98%2F98-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-101%2F101-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：98/98
+模块加载：12/12    断言通过：101/101
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -329,6 +329,28 @@ CX Helper v1.4.6 启动（扩展清单 v1.4.6）· mooc1.chaoxing.com/mycourse/s
 ```
 
 两者不一致时会多一条红字：`页面代码 v1.4.5 与扩展清单 v1.4.6 不一致，请在 edge://extensions 点「重新加载」后再刷新本页`。
+
+**Q：题库里的答案是错的 / 题干答案错配怎么办？**
+
+1.4.9 起不用逐门取消勾选了：设置页「课程题库」区顶部有 **`启用本地题库`** 开关，关掉后本地题库完全不参与匹配，链路直接变成「外部题库 → AI」。
+
+配套的 AI 配置（设置页「AI 兜底答题」）：
+
+| 字段 | DeepSeek 填法 |
+|---|---|
+| 启用 | ✅ 勾上 |
+| 服务商 | `DeepSeek`（选中后会自动填好下面两项） |
+| Base URL | `https://api.deepseek.com/v1` |
+| API Key | `sk-...`（在 platform.deepseek.com 创建） |
+| 模型 | `deepseek-chat` |
+| 每批合并题数 | `6`（越小越准、越费请求；越大越省 token） |
+
+填完点 **「测试连通」**。启动时也会体检，Key 空着会直接在面板打红字：
+
+```
+AI 已开启但 API Key 为空：题目只会在本地题库/外部题库里找，未命中就直接跳过。
+提示：本地题库仍参与匹配，题库里的错误答案会优先于 AI。题库内容不可靠时，把「启用本地题库」关掉
+```
 
 **Q：填空题还是写不进去？**
 
@@ -461,7 +483,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 98 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 101 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

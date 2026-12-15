@@ -43,6 +43,7 @@
     },
 
     bank: {
+      enabled: true,      // 关掉 = 本地题库完全不参与匹配，全部交给外部题库/AI
       preferNew: false    // 导入时答案冲突：true=用新答案覆盖，false=保留旧答案并记冲突
     },
 
