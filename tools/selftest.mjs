@@ -515,6 +515,17 @@ check('reader.scrollStep 提高到 240', sandbox.CX_DEFAULTS.reader.scrollStep, 
 CXP.cfg.nav = { autoNext: true, delayMs: 6000, maxPerHour: 60, maxRetries: 4, retryDelayMs: 5000 };
 check('没有「任务点已完成」时不判完成', CXP.nav.allTasksDone(), false);
 
+/* 文档查看器 frame 识别：pan-yz / m-screen 必须被认出来，
+   否则 PPT 翻页模块会在那个 frame 里直接退出 */
+setLocation('pan-yz.chaoxing.com', '/m-screen/v2/file_03f8aab8822d');
+check('pan-yz 文档帧被识别', CXP.reader.isDocFrame(), true);
+
+setLocation('mooc1.chaoxing.com', '/m-screen/v2/file_03f8aab8822d');
+check('路径含 m-screen 也识别为文档帧', CXP.reader.isDocFrame(), true);
+
+setLocation('mooc1.chaoxing.com', '/mycourse/studentstudy');
+check('普通章节页不是文档帧', CXP.reader.isDocFrame(), false);
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');

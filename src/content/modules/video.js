@@ -461,7 +461,7 @@
     if (isAuxFrame()) {
       if (!V.auxLogged) {
         V.auxLogged = true;
-        CXP.log('跳过课件投屏窗口（' + location.host + '），这里的视频不参与任务点控制');
+        CXP.log('课件/文档窗口（' + location.host + '）：不接管其中的 <video>，PPT 翻页交给文档模块');
       }
       return;
     }

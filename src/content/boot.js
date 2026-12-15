@@ -102,6 +102,7 @@
     if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
     if (d.cmd === 'solve' && CXP.quiz) CXP.quiz.runNow();
     if (d.cmd === 'submit' && CXP.quiz) CXP.quiz.submitNow();
+    if (d.cmd === 'scan' && CXP.reader) { try { CXP.reader.scan(); } catch (_) {} }
   });
 
   /* 来自设置页的指令（批量采集 / 立即答题） */

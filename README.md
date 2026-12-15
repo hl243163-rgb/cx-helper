@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.5.0-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.1-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-107%2F107-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-110%2F110-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：107/107
+模块加载：12/12    断言通过：110/110
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -329,6 +329,15 @@ CX Helper v1.4.6 启动（扩展清单 v1.4.6）· mooc1.chaoxing.com/mycourse/s
 ```
 
 两者不一致时会多一条红字：`页面代码 v1.4.5 与扩展清单 v1.4.6 不一致，请在 edge://extensions 点「重新加载」后再刷新本页`。
+
+**Q：日志里写「跳过课件投屏窗口」，PPT 一篇都不翻？**
+
+1.5.1 修掉了。内容脚本其实**运行在 `pan-yz` 那个 iframe 内部**，它自己的 DOM 是能操作的；1.4.4 的 `isAuxFrame()` 本意只是"别接管那里的 `<video>`"，却把整个 frame 屏蔽了，于是唯一能驱动 PPT 的地方被关掉。现在：
+
+- `isDocFrame()` 识别 `pan-yz` / `m-screen` 帧并放行文档模块
+- 该帧内**仍然不接管 `<video>`**，只做 PPT 翻页
+- 没有翻页按钮时补发 `ArrowRight / PageDown`
+- 日志改为 `课件/文档窗口（…）：不接管其中的 <video>，PPT 翻页交给文档模块`
 
 **Q：PPT / 文档类任务点不会自己往下走？**
 
@@ -515,7 +524,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 107 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 110 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

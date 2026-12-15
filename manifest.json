@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "CX Helper · 学习通网课助手（xeit 出品）",
   "short_name": "CX Helper",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "author": "xeit",
   "homepage_url": "https://github.com/hl243163-rgb/cx-helper",
   "description": "xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。",

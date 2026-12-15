@@ -360,8 +360,9 @@
 
     root.querySelector('#cxp-scan').addEventListener('click', () => {
       if (!CXP.reader || !CXP.reader.scan) return CXP.log('扫描模块未加载', 'warn');
-      CXP.log('开始扫描本页结构…');
+      CXP.log('开始扫描本页结构（含子框架）…');
       try { CXP.reader.scan(); } catch (e) { CXP.log('扫描失败：' + e.message, 'error'); }
+      try { if (CXP.broadcast) CXP.broadcast({ type: 'cmd', cmd: 'scan' }); } catch (_) {}
     });
 
     /* 拖动 */

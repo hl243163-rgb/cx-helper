@@ -5,7 +5,7 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.5.0
+// @version      1.5.1
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
@@ -34,7 +34,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.5.0';
+  CXP.VERSION = '1.5.1';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -1526,7 +1526,7 @@
     if (isAuxFrame()) {
       if (!V.auxLogged) {
         V.auxLogged = true;
-        CXP.log('跳过课件投屏窗口（' + location.host + '），这里的视频不参与任务点控制');
+        CXP.log('课件/文档窗口（' + location.host + '）：不接管其中的 <video>，PPT 翻页交给文档模块');
       }
       return;
     }
@@ -3049,6 +3049,19 @@
 
   const isStudy = () => (CXP.pageKind ? CXP.pageKind() === 'study' : false);
 
+  /** 文档/PPT 查看器自身所在的 frame。
+      内容脚本就跑在这个 iframe 内部，所以它的 DOM 是能直接操作的——
+      之前用 isAuxFrame 把它整块屏蔽，等于把唯一能驱动 PPT 的地方关掉了。 */
+  const isDocFrame = () => {
+    try {
+      const host = location.host || '';
+      const path = location.pathname || '';
+      return /pan-yz|m-screen/i.test(host) || /m-screen/i.test(path);
+    } catch (_) {
+      return false;
+    }
+  };
+
   const docFrames = () => CXP.qa('iframe').filter((frame) => {
     const src = String(frame.getAttribute('src') || '');
     return !!src && DOC_IFRAME.test(src);
@@ -3108,37 +3121,48 @@
   R.tick = () => {
     if (!CXP.cfg || !CXP.cfg.enabled) return;
     if (!CXP.cfg.reader || !CXP.cfg.reader.autoScroll) return;
-    if (!isStudy()) return;
+    if (!isStudy() && !isDocFrame()) return;
 
     const boxes = scrollables();
     if (boxes.length) {
       const box = boxes[0];
       const max = box.scrollHeight - box.clientHeight;
       if (max > 40) {
-        if (box.scrollTop >= max - 4) {
-          R.atBottom = true;
-        } else {
+        if (box.scrollTop < max - 4) {
           box.scrollTop = Math.min(max, box.scrollTop + (Number(CXP.cfg.reader.scrollStep) || 240));
           R.atBottom = false;
           return;
         }
       }
     }
-
-    // 滚动到底（或本来就没有可滚容器）后，尝试点翻页按钮推进 PPT
-    if (!R.atBottom) return;
+    // 没有可滚容器（或已滚到底）→ 进入翻页分支
+    R.atBottom = true;
     const btns = pagingButtons();
     const next = btns.filter((b) => !/上一|返回|退出/.test(CXP.text(b)))[0];
     if (next && !CXP.cooldown('doc-page', 2500)) {
       try { next.click(); } catch (_) {}
       CXP.log('文档任务点：点击「' + CXP.text(next).slice(0, 6) + '」翻页');
+      return;
+    }
+
+    // 没有翻页按钮时，PPT 查看器通常响应方向键 / PageDown
+    if (isDocFrame() && !CXP.cooldown('doc-key', 4000)) {
+      try {
+        ['ArrowRight', 'PageDown'].forEach((key) => {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: key, keyCode: key === 'ArrowRight' ? 39 : 34, bubbles: true }));
+          document.dispatchEvent(new KeyboardEvent('keyup', { key: key, bubbles: true }));
+        });
+        CXP.log('文档任务点：发送 → / PageDown 翻页');
+      } catch (_) {}
     }
   };
 
   /* ---------------- 结构扫描：把真实 DOM 打出来，便于对症 ---------------- */
   R.scan = () => {
     const lines = [];
-    lines.push('页面：' + (CXP.pageKind ? CXP.pageKind() : '?') + ' · ' + location.href.replace(/^https?:\/\//, '').slice(0, 90));
+    lines.push('页面：' + (CXP.pageKind ? CXP.pageKind() : '?') +
+      (isDocFrame() ? '（文档查看器 frame）' : '（外层页面）') +
+      ' · ' + location.href.replace(/^https?:\/\//, '').slice(0, 90));
 
     const frames = docFrames();
     if (frames.length) {
@@ -3177,6 +3201,9 @@
     lines.forEach((l) => CXP.log('[扫描] ' + l));
     return lines;
   };
+
+  R.isDocFrame = isDocFrame;
+  R.isStudy = isStudy;
 
   setInterval(() => {
     if (!CXP.cooldown('reader-tick', 300)) return;
@@ -3547,8 +3574,9 @@
 
     root.querySelector('#cxp-scan').addEventListener('click', () => {
       if (!CXP.reader || !CXP.reader.scan) return CXP.log('扫描模块未加载', 'warn');
-      CXP.log('开始扫描本页结构…');
+      CXP.log('开始扫描本页结构（含子框架）…');
       try { CXP.reader.scan(); } catch (e) { CXP.log('扫描失败：' + e.message, 'error'); }
+      try { if (CXP.broadcast) CXP.broadcast({ type: 'cmd', cmd: 'scan' }); } catch (_) {}
     });
 
     /* 拖动 */
@@ -3710,6 +3738,7 @@
     if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
     if (d.cmd === 'solve' && CXP.quiz) CXP.quiz.runNow();
     if (d.cmd === 'submit' && CXP.quiz) CXP.quiz.submitNow();
+    if (d.cmd === 'scan' && CXP.reader) { try { CXP.reader.scan(); } catch (_) {} }
   });
 
   /* 来自设置页的指令（批量采集 / 立即答题） */
