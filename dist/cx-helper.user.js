@@ -5,13 +5,12 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.5.1
+// @version      1.5.2
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
 // @run-at       document-idle
 // @grant        none
-// @noframes     false
 // ==/UserScript==
 
 (function () {
@@ -34,7 +33,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.5.1';
+  CXP.VERSION = '1.5.2';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -197,15 +196,25 @@
   };
 
   CXP.store = {
-    get(key) {
+    async get(key) {
+      const values = await this.getMany([key]);
+      return values[key] ?? null;
+    },
+    getMany(keys) {
       return new Promise((resolve) => {
         if (hasExtStorage()) {
           try {
-            chrome.storage.local.get([key], (res) => resolve(res ? res[key] : undefined));
+            chrome.storage.local.get(keys, (res) => {
+              if (chrome.runtime.lastError) resolve({});
+              else resolve(res || {});
+            });
             return;
           } catch (_) {}
         }
-        try { resolve(JSON.parse(localStorage.getItem(key) || 'null')); } catch (_) { resolve(null); }
+        resolve(Object.fromEntries(keys.map((key) => {
+          try { return [key, JSON.parse(localStorage.getItem(key) || 'null')]; }
+          catch (_) { return [key, null]; }
+        })));
       });
     },
     set(key, value) {
@@ -534,20 +543,36 @@
     conflicts: [],
     disabled: [],
     ready: false,
+    revision: 0,
     stats: { hit: 0, miss: 0, ai: 0 },
 
-    async load() {
-      const saved = await CXP.store.get(KEY_BANK);
-      const pend = await CXP.store.get(KEY_PENDING);
-      const off = await CXP.store.get(KEY_OFF);
-      const conf = await CXP.store.get(KEY_CONFLICT);
+    applyStorageChanges(changes) {
+      if (changes[KEY_BANK]) {
+        const saved = changes[KEY_BANK].newValue;
+        const raw = saved && Array.isArray(saved.items) ? saved.items : [];
+        this.items = raw.filter((it) => it && typeof it === 'object').map(normalize).filter((it) => it.q);
+        this.items.forEach(keyOf);
+      }
+      if (changes[KEY_PENDING]) {
+        const pending = changes[KEY_PENDING].newValue;
+        this.pending = Array.isArray(pending) ? pending : [];
+      }
+      if (changes[KEY_CONFLICT]) {
+        const conflicts = changes[KEY_CONFLICT].newValue;
+        this.conflicts = Array.isArray(conflicts) ? conflicts : [];
+      }
+      if (changes[KEY_OFF]) {
+        const disabled = changes[KEY_OFF].newValue;
+        this.disabled = Array.isArray(disabled) ? disabled.filter(Boolean) : [];
+      }
+      if (changes[KEY_BANK] || changes[KEY_OFF]) this.revision++;
+      return !!(changes[KEY_BANK] || changes[KEY_OFF] || changes[KEY_PENDING] || changes[KEY_CONFLICT]);
+    },
 
-      const raw = saved && Array.isArray(saved.items) ? saved.items : [];
-      this.items = raw.map(normalize).filter((it) => it.q);
-      this.items.forEach(keyOf);
-      this.pending = Array.isArray(pend) ? pend : [];
-      this.conflicts = Array.isArray(conf) ? conf : [];
-      this.disabled = Array.isArray(off) ? off.filter(Boolean) : [];
+    async load() {
+      const keys = [KEY_BANK, KEY_PENDING, KEY_OFF, KEY_CONFLICT];
+      const values = await CXP.store.getMany(keys);
+      this.applyStorageChanges(Object.fromEntries(keys.map((key) => [key, { newValue: values[key] }])));
       this.ready = true;
 
       CXP.log('题库就绪：' + this.items.length + ' 条 / ' + this.courses().length + ' 门课 · 冲突 ' + this.conflicts.length + ' · 待补 ' + this.pending.length);
@@ -555,6 +580,7 @@
     },
 
     async persist() {
+      this.revision++;
       await CXP.store.set(KEY_BANK, { version: 3, updated: Date.now(), items: this.items });
     },
 
@@ -563,6 +589,7 @@
     },
 
     async persistDisabled() {
+      this.revision++;
       await CXP.store.set(KEY_OFF, this.disabled);
     },
 
@@ -913,7 +940,15 @@
   CXP.__solverReady = true;
 
   const cache = new Map();
-  const keyOf = (q) => CXP.norm(q).slice(0, 140);
+  const CACHE_LIMIT = 512;
+  let cacheConfig = null;
+  let cacheRevision = -1;
+  let cacheSettings = '';
+
+  const cacheResult = (key, result) => {
+    cache.set(key, result);
+    if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  };
 
   const S = (CXP.solver = {
     stats: { bank: 0, tiku: 0, ai: 0, miss: 0 }
@@ -934,28 +969,41 @@
 
   S.solveOne = async (item) => {
     const question = item.question || '';
-    const key = keyOf(question);
-    if (!question || !key) return null;
+    const normalized = CXP.norm(question);
+    if (!normalized) return null;
+    const course = String(item.course || '').trim();
+    const cfg = CXP.cfg;
+    const useBank = bankOn();
+    const revision = useBank ? CXP.bank.revision : -1;
+    const useTiku = !!(cfg.tiku && cfg.tiku.enabled);
+    const settings = JSON.stringify([useBank, useTiku, cfg.fuzzyThreshold]);
+    if (cacheConfig !== cfg || cacheRevision !== revision || cacheSettings !== settings) {
+      cache.clear();
+      cacheConfig = cfg;
+      cacheRevision = revision;
+      cacheSettings = settings;
+    }
+    const key = JSON.stringify([course, normalized, item.kind || '']);
     if (cache.has(key)) return cache.get(key);
 
-    if (bankOn()) {
-      const hit = CXP.bank.find(question, item.course || '');
+    if (useBank) {
+      const hit = CXP.bank.find(question, course);
       if (hit && hit.answer) {
         S.stats.bank++;
         const r = { answer: hit.answer, source: '本地题库', score: hit.score, course: hit.course };
-        cache.set(key, r);
+        cacheResult(key, r);
         return r;
       }
     }
 
-    if (CXP.cfg.tiku && CXP.cfg.tiku.enabled) {
+    if (useTiku) {
       const res = await CXP.send({ type: 'cx_tiku_query', payload: { question: question, type: item.kind || '' } });
       if (res && res.answer) {
         S.stats.tiku++;
         CXP.log('外部题库命中：' + String(res.answer).slice(0, 24));
-        await CXP.bank.record(question, res.answer, item.kind || '', item.course || '');
         const r = { answer: res.answer, source: '外部题库' };
-        cache.set(key, r);
+        if (cacheConfig === cfg && cacheRevision === revision && cacheSettings === settings) cacheResult(key, r);
+        await CXP.bank.record(question, res.answer, item.kind || '', course);
         return r;
       }
       if (res && res.error) CXP.log('外部题库查询失败：' + res.error, 'warn');
@@ -3042,7 +3090,8 @@
   CXP.__readerReady = true;
 
   const DOC_IFRAME = /pan-yz|m-screen|office|pdf|ppt|document|viewer|ananas\/modules\/pdf/i;
-  const PAGING_TEXT = /下一页|下一张|下一节|继续|播放|开始学习/;
+  const DOC_ROOTS = '.docArea, #docContainer, .docBox, .txtBox';
+  const PAGING_TEXT = /^(?:下一页|下一张|下页|下张|next(?: page| slide)?)[\s>›»→]*$/i;
 
   const R = (CXP.reader = { atBottom: false, lastScan: [], scanning: false });
   CXP.doc = R;
@@ -3078,36 +3127,45 @@
     }
   };
 
-  const scrollables = () => {
-    const roots = CXP.qa('.ans-attach-ct, .ans-job, .docArea, #docContainer, .docBox, .txtBox, #content, .content');
-    const pool = roots.length ? roots : [document.body];
-    const out = [];
-    pool.forEach((root) => {
-      CXP.qa('div, section, article, main', root).forEach((el) => {
-        if (isScrollable(el) && out.indexOf(el) < 0) out.push(el);
-      });
+  const readerRoots = (inViewer, frames) => {
+    const roots = new Set(CXP.qa(DOC_ROOTS));
+    if (inViewer && document.body) roots.add(document.body);
+    frames.forEach((frame) => {
+      const host = frame.closest('.ans-attach-ct, .ans-job');
+      if (host) roots.add(host);
     });
-    return out;
+    return roots;
   };
 
-  /** 只在文档播放器附近找翻页按钮，避免点到别处的"下一页" */
-  const pagingButtons = () => {
-    const areas = docFrames().length ? docFrames() : scrollables();
-    const hosts = areas
-      .map((el) => (el.closest ? (el.closest('.ans-attach-ct, .ans-job') || el.parentElement) : null))
-      .filter(Boolean);
-    const pool = hosts.length ? hosts : [document.body];
-
-    const out = [];
-    pool.forEach((host) => {
-      CXP.qa('a, button, div[role=button], span', host).forEach((el) => {
-        const text = CXP.text(el);
-        if (!text || text.length > 8) return;
-        if (!PAGING_TEXT.test(text)) return;
-        if (out.indexOf(el) < 0) out.push(el);
-      });
+  const scrollables = (roots, inViewer) => {
+    const candidates = new Set();
+    roots.forEach((root) => {
+      candidates.add(root);
+      CXP.qa('div, section, article, main', root).forEach((el) => candidates.add(el));
     });
-    return out;
+    const boxes = Array.from(candidates).filter(isScrollable);
+    const page = document.scrollingElement;
+    if (inViewer && page && page.scrollHeight - page.clientHeight >= 80 && !boxes.includes(page)) {
+      boxes.push(page);
+    }
+    return boxes;
+  };
+
+  const pageLabel = (el) => {
+    const label = [CXP.attr(el, 'aria-label'), CXP.attr(el, 'title')].find((text) => PAGING_TEXT.test(text.trim()));
+    if (label) return label;
+    const text = CXP.text(el);
+    return PAGING_TEXT.test(text) ? text : '';
+  };
+
+  /** 翻页只使用文档区域内可用的分页按钮，避免触发切章或播放。 */
+  const pagingButtons = (roots) => {
+    const candidates = new Set();
+    roots.forEach((root) => {
+      CXP.qa('a, button, [role=button], [onclick]', root).forEach((el) => candidates.add(el));
+    });
+    return Array.from(candidates).filter((el) => !el.disabled &&
+      CXP.attr(el, 'aria-disabled') !== 'true' && pageLabel(el) && CXP.isVisible(el));
   };
 
   const describe = (el) => {
@@ -3121,39 +3179,37 @@
   R.tick = () => {
     if (!CXP.cfg || !CXP.cfg.enabled) return;
     if (!CXP.cfg.reader || !CXP.cfg.reader.autoScroll) return;
-    if (!isStudy() && !isDocFrame()) return;
+    const inViewer = isDocFrame();
+    if (!inViewer && !isStudy()) return;
+    const roots = readerRoots(inViewer, inViewer ? [] : docFrames());
+    if (!roots.size) return;
 
-    const boxes = scrollables();
-    if (boxes.length) {
-      const box = boxes[0];
+    const [box] = scrollables(roots, inViewer);
+    if (box) {
       const max = box.scrollHeight - box.clientHeight;
-      if (max > 40) {
-        if (box.scrollTop < max - 4) {
-          box.scrollTop = Math.min(max, box.scrollTop + (Number(CXP.cfg.reader.scrollStep) || 240));
-          R.atBottom = false;
-          return;
-        }
+      if (box.scrollTop < max - 4) {
+        const step = Number(CXP.cfg.reader.scrollStep);
+        box.scrollTop = Math.min(max, box.scrollTop + (Number.isFinite(step) && step > 0 ? step : 240));
+        R.atBottom = false;
+        return;
       }
     }
     // 没有可滚容器（或已滚到底）→ 进入翻页分支
     R.atBottom = true;
-    const btns = pagingButtons();
-    const next = btns.filter((b) => !/上一|返回|退出/.test(CXP.text(b)))[0];
-    if (next && !CXP.cooldown('doc-page', 2500)) {
-      try { next.click(); } catch (_) {}
-      CXP.log('文档任务点：点击「' + CXP.text(next).slice(0, 6) + '」翻页');
+    const next = pagingButtons(roots)[0];
+    if (next) {
+      if (CXP.cooldown('doc-turn', 2500)) {
+        next.click();
+        CXP.log('文档任务点：点击「' + pageLabel(next).slice(0, 12) + '」翻页');
+      }
       return;
     }
 
-    // 没有翻页按钮时，PPT 查看器通常响应方向键 / PageDown
-    if (isDocFrame() && !CXP.cooldown('doc-key', 4000)) {
-      try {
-        ['ArrowRight', 'PageDown'].forEach((key) => {
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: key, keyCode: key === 'ArrowRight' ? 39 : 34, bubbles: true }));
-          document.dispatchEvent(new KeyboardEvent('keyup', { key: key, bubbles: true }));
-        });
-        CXP.log('文档任务点：发送 → / PageDown 翻页');
-      } catch (_) {}
+    // 找不到可用按钮才发送一个按键，避免查看器同时处理两种翻页键。
+    if (inViewer && CXP.cooldown('doc-turn', 4000)) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+      CXP.log('文档任务点：发送 → 翻页');
     }
   };
 
@@ -3177,7 +3233,9 @@
       lines.push('iframe：无');
     }
 
-    const boxes = scrollables();
+    const inViewer = isDocFrame();
+    const roots = readerRoots(inViewer, frames);
+    const boxes = scrollables(roots, inViewer);
     lines.push('可滚容器：' + (boxes.length
       ? boxes.slice(0, 3).map((b) => describe(b) + ' ' + Math.round(b.scrollTop) + '/' +
         Math.round(b.scrollHeight - b.clientHeight)).join(' | ')
@@ -3192,9 +3250,9 @@
         (CXP.text(document.body).indexOf('任务点已完成') >= 0 ? '是' : '否') + '）');
     }
 
-    const btns = pagingButtons();
+    const btns = pagingButtons(roots);
     lines.push('翻页按钮：' + (btns.length
-      ? btns.slice(0, 5).map((b) => '「' + CXP.text(b).slice(0, 6) + '」' + describe(b)).join(' ')
+      ? btns.slice(0, 5).map((b) => '「' + pageLabel(b).slice(0, 12) + '」' + describe(b)).join(' ')
       : '无'));
 
     R.lastScan = lines;
@@ -3204,11 +3262,6 @@
 
   R.isDocFrame = isDocFrame;
   R.isStudy = isStudy;
-
-  setInterval(() => {
-    if (!CXP.cooldown('reader-tick', 300)) return;
-    try { R.tick(); } catch (_) {}
-  }, 200);
 })();
 
 /* ===================== src/content/ui/panel.js ===================== */
@@ -3643,15 +3696,11 @@
   await CXP.loadCfg();
   await CXP.bank.load();
 
-  /* 其它上下文（设置页裁决冲突、批量采集写库）改动后热重载题库 */
+  /* 按存储事件同步变动，连续更新也会按顺序应用。 */
   try {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== 'local') return;
-        if (!changes.cx_bank && !changes.cx_bank_off) return;
-        if (!CXP.cooldown('bank-reload', 1200)) return;
-        const p = CXP.bank.load();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+        if (area === 'local') CXP.bank.applyStorageChanges(changes);
       });
     }
   } catch (_) {}
@@ -3701,6 +3750,11 @@
       CXP.log('video 异常：' + e.message, 'error');
     }
   }, 1500);
+
+  /* 文档循环在配置加载后启动，避免已关闭时按默认值翻页。 */
+  setInterval(() => {
+    try { CXP.reader.tick(); } catch (_) {}
+  }, 400);
 
   /* 测验循环：2.5s 一次，异步渲染的题型也能捕到 */
   setInterval(() => {

@@ -23,11 +23,9 @@ const header = `// ==UserScript==
 // @license      MIT
 // @version      ${manifest.version}
 // @description  ${manifest.description}
-// @match        *://*.chaoxing.com/*
-// @match        *://*.edu.cn/*
+${cs.matches.map((pattern) => '// @match        ' + pattern).join('\n')}
 // @run-at       document-idle
 // @grant        none
-// @noframes     false
 // ==/UserScript==
 
 (function () {

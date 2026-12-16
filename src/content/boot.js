@@ -7,15 +7,11 @@
   await CXP.loadCfg();
   await CXP.bank.load();
 
-  /* 其它上下文（设置页裁决冲突、批量采集写库）改动后热重载题库 */
+  /* 按存储事件同步变动，连续更新也会按顺序应用。 */
   try {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== 'local') return;
-        if (!changes.cx_bank && !changes.cx_bank_off) return;
-        if (!CXP.cooldown('bank-reload', 1200)) return;
-        const p = CXP.bank.load();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+        if (area === 'local') CXP.bank.applyStorageChanges(changes);
       });
     }
   } catch (_) {}
@@ -65,6 +61,11 @@
       CXP.log('video 异常：' + e.message, 'error');
     }
   }, 1500);
+
+  /* 文档循环在配置加载后启动，避免已关闭时按默认值翻页。 */
+  setInterval(() => {
+    try { CXP.reader.tick(); } catch (_) {}
+  }, 400);
 
   /* 测验循环：2.5s 一次，异步渲染的题型也能捕到 */
   setInterval(() => {

@@ -647,7 +647,7 @@
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local') return;
         if (changes.cx_todo) refreshTodo();
-        if (changes.cx_bank || changes.cx_conflicts) {
+        if (CXP.bank.applyStorageChanges(changes)) {
           renderConflicts();
           refreshBank();
         }

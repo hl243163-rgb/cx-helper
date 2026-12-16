@@ -4,7 +4,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.5.1';
+  CXP.VERSION = '1.5.2';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -167,15 +167,25 @@
   };
 
   CXP.store = {
-    get(key) {
+    async get(key) {
+      const values = await this.getMany([key]);
+      return values[key] ?? null;
+    },
+    getMany(keys) {
       return new Promise((resolve) => {
         if (hasExtStorage()) {
           try {
-            chrome.storage.local.get([key], (res) => resolve(res ? res[key] : undefined));
+            chrome.storage.local.get(keys, (res) => {
+              if (chrome.runtime.lastError) resolve({});
+              else resolve(res || {});
+            });
             return;
           } catch (_) {}
         }
-        try { resolve(JSON.parse(localStorage.getItem(key) || 'null')); } catch (_) { resolve(null); }
+        resolve(Object.fromEntries(keys.map((key) => {
+          try { return [key, JSON.parse(localStorage.getItem(key) || 'null')]; }
+          catch (_) { return [key, null]; }
+        })));
       });
     },
     set(key, value) {

@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.5.1-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.2-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-110%2F110-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-128%2F128-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -55,7 +55,7 @@
 | **采集待办** | 批量遇到「未批改 / 没有正确答案」的页面自动记入待办，老师批改后一键「重跑待办」补采，成功的自动移出 |
 | 答案采集 | 单页采集：抽取「题干 + 正确答案」入库，原答错的按正确答案覆盖 |
 | 章节导航 | 视频结束自动下一节：四级选择器兜底 + 冷却 + 生效校验 |
-| 阅读任务点 | PDF/PPT/文档阅读器缓慢自动滚动（默认关闭） |
+| 阅读任务点 | PDF/PPT/文档阅读器自动滚动与翻页（默认开启） |
 | 题库 | 精确 + Dice 二元组模糊匹配；JSON / 文本导入导出；未命中进「待补清单」 |
 | 外部题库 | 兼容 TikuAdapter / 8060 适配器：`{{q}}` 占位、POST/GET、返回体自动挖 `answer/ans/data` |
 | AI 兜底 | DeepSeek / OpenAI / 智谱 / Kimi / 通义 / 自定义中转，JSON 模式 + 超时 + 429/5xx 重试，答案回写题库 |
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：110/110
+模块加载：12/12    断言通过：128/128
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -336,7 +336,7 @@ CX Helper v1.4.6 启动（扩展清单 v1.4.6）· mooc1.chaoxing.com/mycourse/s
 
 - `isDocFrame()` 识别 `pan-yz` / `m-screen` 帧并放行文档模块
 - 该帧内**仍然不接管 `<video>`**，只做 PPT 翻页
-- 没有翻页按钮时补发 `ArrowRight / PageDown`
+- 没有可用的翻页按钮时，查看器帧每次仅补发 `ArrowRight`
 - 日志改为 `课件/文档窗口（…）：不接管其中的 <video>，PPT 翻页交给文档模块`
 
 **Q：PPT / 文档类任务点不会自己往下走？**
@@ -347,7 +347,7 @@ CX Helper v1.4.6 启动（扩展清单 v1.4.6）· mooc1.chaoxing.com/mycourse/s
 
 - 检测 `iframe[src*="pan-yz|m-screen|office|pdf|viewer"]` 或可滚容器
 - 每次滚动 240px（原来是 12px，一页 PPT 都翻不完）
-- 滚到底后点该任务点区域内最近的「下一页 / 继续 / 播放」按钮
+- 滚到底后点击文档区域内可用的「下一页」或「下一张」，两次点击至少间隔 2.5 秒
 
 设置页可调：`reader.autoScroll`、`reader.scrollStep`。
 
@@ -524,7 +524,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 110 条断言）
+node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 128 条断言）
 node tools/validate.mjs        # manifest 与引用文件校验
 node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
 node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）

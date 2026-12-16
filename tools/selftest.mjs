@@ -526,6 +526,98 @@ check('路径含 m-screen 也识别为文档帧', CXP.reader.isDocFrame(), true)
 setLocation('mooc1.chaoxing.com', '/mycourse/studentstudy');
 check('普通章节页不是文档帧', CXP.reader.isDocFrame(), false);
 
+/* ---------------- 回归：题库缓存与跨页面同步 ---------------- */
+const cachedQuestion = '同题在不同课程使用不同答案';
+CXP.bank.items = [
+  { q: cachedQuestion, answer: 'A', course: '课程甲' },
+  { q: cachedQuestion, answer: 'B', course: '课程乙' }
+];
+CXP.bank.disabled = [];
+const solveIn = (course) => CXP.solver.solveOne({ question: cachedQuestion, course });
+check('课程甲首次缓存自己的答案', (await solveIn('课程甲'))?.answer, 'A');
+check('换课后不会复用其他课程的答案', (await solveIn('课程乙'))?.answer, 'B');
+CXP.cfg.bank.enabled = false;
+check('题库关闭后不复用历史命中', await solveIn('课程甲'), null);
+CXP.cfg.bank.enabled = true;
+await CXP.bank.setCourseEnabled('课程甲', false);
+check('停用课程后缓存让位给仍启用的题库', (await solveIn('课程甲'))?.answer, 'B');
+CXP.bank.items[1].answer = 'C';
+await CXP.bank.persist();
+check('改正题库后读到最新答案', (await solveIn('课程甲'))?.answer, 'C');
+
+CXP.bank.applyStorageChanges({ cx_bank_off: { newValue: [] } });
+CXP.bank.applyStorageChanges({ cx_bank_off: { newValue: ['课程甲', '课程乙'] } });
+check('连续两次设置更新均立即生效', await solveIn('课程甲'), null);
+CXP.bank.applyStorageChanges({ cx_bank_off: { newValue: [] } });
+CXP.bank.applyStorageChanges({ cx_bank: { newValue: { items: [null, { q: cachedQuestion, answer: 'D', course: '课程甲' }] } } });
+check('收到题库变更时更新最新答案', (await solveIn('课程甲'))?.answer, 'D');
+CXP.bank.applyStorageChanges({ cx_bank: {} });
+check('存储中的题库被删除后清除内存中的题库', await solveIn('课程甲'), null);
+
+const longPrefix = '具有相同前缀的题干'.repeat(18);
+const questions = ['询问条件一', '询问条件二'].map((ending, i) => ({ q: longPrefix + ending, answer: String(i + 1) }));
+CXP.bank.applyStorageChanges({ cx_bank: { newValue: { items: questions } } });
+const answers = await Promise.all(questions.map(({ q }) => CXP.solver.solveOne({ question: q })));
+check('长题干后缀不同不会命中同一个缓存条目', answers.map((r) => r?.answer), ['1', '2']);
+
+/* ---------------- 回归：文档查看器滚动与翻页节流 ---------------- */
+const realQueryAll = document.querySelectorAll;
+const realReadStyle = sandbox.getComputedStyle;
+const realDispatchEvent = document.dispatchEvent;
+const realNow = Date.now;
+const keys = [];
+let clicks = 0;
+let unrelatedClicks = 0;
+const nextPage = Object.assign(makeEl('button'), { innerText: '下一页', click: () => { clicks++; } });
+const nextChapter = Object.assign(makeEl('button'), { innerText: '下一节', click: () => { unrelatedClicks++; } });
+const wrapper = makeEl();
+const oldBodyQueryAll = document.body.querySelectorAll;
+let hasPagingButton = true;
+let now = realNow();
+try {
+  sandbox.KeyboardEvent = class KeyboardEvent {
+    constructor(type, opts) { this.type = type; this.key = opts.key; }
+  };
+  document.dispatchEvent = (event) => { if (event.type === 'keydown') keys.push(event.key); };
+  document.body.querySelectorAll = (selector) => selector.startsWith('a,')
+    ? [nextChapter, ...(hasPagingButton ? [nextPage] : [])] : [];
+  document.querySelectorAll = (selector) => selector === 'iframe' ? [] : [wrapper];
+  wrapper.parentElement = document.body;
+  wrapper.clientHeight = 100;
+  wrapper.scrollHeight = 400;
+  wrapper.scrollTop = 0;
+  sandbox.getComputedStyle = (el) => ({ ...realReadStyle(el), overflowY: el === wrapper ? 'auto' : 'visible' });
+  Date.now = () => now;
+  CXP.cfg.reader = { autoScroll: true, scrollStep: 240 };
+  setLocation('pan-yz.chaoxing.com', '/m-screen/v2/file_fixture');
+  CXP.reader.tick();
+  check('滚动候选包含匹配到的容器本身', wrapper.scrollTop, 240);
+  check('滚动尚未完成时不点击翻页', clicks, 0);
+  wrapper.scrollTop = 300;
+  CXP.reader.tick();
+  check('首次发现下一页立即点击', clicks, 1);
+  check('翻页候选不包括下一节', unrelatedClicks, 0);
+  CXP.reader.tick();
+  check('翻页按钮在冷却期间不会重复点击', clicks, 1);
+  check('有可用按钮时不发送翻页键', keys.length, 0);
+  now += 2500;
+  CXP.reader.tick();
+  check('冷却到期允许再次翻页', clicks, 2);
+  hasPagingButton = false;
+  now += 4000;
+  CXP.reader.tick();
+  check('无按钮时首次只发送一种翻页键', keys.length, 1);
+  CXP.reader.tick();
+  check('翻页键受冷却限制', keys.length, 1);
+} finally {
+  Date.now = realNow;
+  document.querySelectorAll = realQueryAll;
+  document.body.querySelectorAll = oldBodyQueryAll;
+  document.dispatchEvent = realDispatchEvent;
+  sandbox.getComputedStyle = realReadStyle;
+  setLocation('mooc1.chaoxing.com', '/mycourse/studentstudy');
+}
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');

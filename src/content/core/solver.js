@@ -5,7 +5,15 @@
   CXP.__solverReady = true;
 
   const cache = new Map();
-  const keyOf = (q) => CXP.norm(q).slice(0, 140);
+  const CACHE_LIMIT = 512;
+  let cacheConfig = null;
+  let cacheRevision = -1;
+  let cacheSettings = '';
+
+  const cacheResult = (key, result) => {
+    cache.set(key, result);
+    if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  };
 
   const S = (CXP.solver = {
     stats: { bank: 0, tiku: 0, ai: 0, miss: 0 }
@@ -26,28 +34,41 @@
 
   S.solveOne = async (item) => {
     const question = item.question || '';
-    const key = keyOf(question);
-    if (!question || !key) return null;
+    const normalized = CXP.norm(question);
+    if (!normalized) return null;
+    const course = String(item.course || '').trim();
+    const cfg = CXP.cfg;
+    const useBank = bankOn();
+    const revision = useBank ? CXP.bank.revision : -1;
+    const useTiku = !!(cfg.tiku && cfg.tiku.enabled);
+    const settings = JSON.stringify([useBank, useTiku, cfg.fuzzyThreshold]);
+    if (cacheConfig !== cfg || cacheRevision !== revision || cacheSettings !== settings) {
+      cache.clear();
+      cacheConfig = cfg;
+      cacheRevision = revision;
+      cacheSettings = settings;
+    }
+    const key = JSON.stringify([course, normalized, item.kind || '']);
     if (cache.has(key)) return cache.get(key);
 
-    if (bankOn()) {
-      const hit = CXP.bank.find(question, item.course || '');
+    if (useBank) {
+      const hit = CXP.bank.find(question, course);
       if (hit && hit.answer) {
         S.stats.bank++;
         const r = { answer: hit.answer, source: '本地题库', score: hit.score, course: hit.course };
-        cache.set(key, r);
+        cacheResult(key, r);
         return r;
       }
     }
 
-    if (CXP.cfg.tiku && CXP.cfg.tiku.enabled) {
+    if (useTiku) {
       const res = await CXP.send({ type: 'cx_tiku_query', payload: { question: question, type: item.kind || '' } });
       if (res && res.answer) {
         S.stats.tiku++;
         CXP.log('外部题库命中：' + String(res.answer).slice(0, 24));
-        await CXP.bank.record(question, res.answer, item.kind || '', item.course || '');
         const r = { answer: res.answer, source: '外部题库' };
-        cache.set(key, r);
+        if (cacheConfig === cfg && cacheRevision === revision && cacheSettings === settings) cacheResult(key, r);
+        await CXP.bank.record(question, res.answer, item.kind || '', course);
         return r;
       }
       if (res && res.error) CXP.log('外部题库查询失败：' + res.error, 'warn');

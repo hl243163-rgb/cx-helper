@@ -30,20 +30,36 @@
     conflicts: [],
     disabled: [],
     ready: false,
+    revision: 0,
     stats: { hit: 0, miss: 0, ai: 0 },
 
-    async load() {
-      const saved = await CXP.store.get(KEY_BANK);
-      const pend = await CXP.store.get(KEY_PENDING);
-      const off = await CXP.store.get(KEY_OFF);
-      const conf = await CXP.store.get(KEY_CONFLICT);
+    applyStorageChanges(changes) {
+      if (changes[KEY_BANK]) {
+        const saved = changes[KEY_BANK].newValue;
+        const raw = saved && Array.isArray(saved.items) ? saved.items : [];
+        this.items = raw.filter((it) => it && typeof it === 'object').map(normalize).filter((it) => it.q);
+        this.items.forEach(keyOf);
+      }
+      if (changes[KEY_PENDING]) {
+        const pending = changes[KEY_PENDING].newValue;
+        this.pending = Array.isArray(pending) ? pending : [];
+      }
+      if (changes[KEY_CONFLICT]) {
+        const conflicts = changes[KEY_CONFLICT].newValue;
+        this.conflicts = Array.isArray(conflicts) ? conflicts : [];
+      }
+      if (changes[KEY_OFF]) {
+        const disabled = changes[KEY_OFF].newValue;
+        this.disabled = Array.isArray(disabled) ? disabled.filter(Boolean) : [];
+      }
+      if (changes[KEY_BANK] || changes[KEY_OFF]) this.revision++;
+      return !!(changes[KEY_BANK] || changes[KEY_OFF] || changes[KEY_PENDING] || changes[KEY_CONFLICT]);
+    },
 
-      const raw = saved && Array.isArray(saved.items) ? saved.items : [];
-      this.items = raw.map(normalize).filter((it) => it.q);
-      this.items.forEach(keyOf);
-      this.pending = Array.isArray(pend) ? pend : [];
-      this.conflicts = Array.isArray(conf) ? conf : [];
-      this.disabled = Array.isArray(off) ? off.filter(Boolean) : [];
+    async load() {
+      const keys = [KEY_BANK, KEY_PENDING, KEY_OFF, KEY_CONFLICT];
+      const values = await CXP.store.getMany(keys);
+      this.applyStorageChanges(Object.fromEntries(keys.map((key) => [key, { newValue: values[key] }])));
       this.ready = true;
 
       CXP.log('题库就绪：' + this.items.length + ' 条 / ' + this.courses().length + ' 门课 · 冲突 ' + this.conflicts.length + ' · 待补 ' + this.pending.length);
@@ -51,6 +67,7 @@
     },
 
     async persist() {
+      this.revision++;
       await CXP.store.set(KEY_BANK, { version: 3, updated: Date.now(), items: this.items });
     },
 
@@ -59,6 +76,7 @@
     },
 
     async persistDisabled() {
+      this.revision++;
       await CXP.store.set(KEY_OFF, this.disabled);
     },
 
