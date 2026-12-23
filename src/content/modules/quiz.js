@@ -15,10 +15,20 @@
     submitting: false,
     submitAttempts: 0,
     lastPassAt: 0,
+    lastAllDoneSig: '',
+    tried: new Set(),
+    triedRev: -1,
     total: 0,
     answered: 0,
     exam: false
   });
+
+  if (CXP.onCfgChange) {
+    CXP.onCfgChange(() => {
+      Q.tried.clear();
+      Q.lastAllDoneSig = '';
+    });
+  }
 
   const PASS_INTERVAL = 6000;   // 两次扫描的最小间隔
   const MAX_SUBMIT_ATTEMPTS = 3;
@@ -33,7 +43,7 @@
 
   const findQuestions = () => {
     for (let i = 0; i < Q_SELECTORS.length; i++) {
-      const list = CXP.qa(Q_SELECTORS[i]);
+      const list = CXP.qa(Q_SELECTORS[i]).filter((el) => !CXP.inPanel(el));
       if (list.length) return list;
     }
     return [];
@@ -60,7 +70,7 @@
       if (radios.length === 2 && /对|错|正确|错误/.test(txt)) return '判断';
       return '单选';
     }
-    if (CXP.qa('input[type=text], textarea', li).length) return '填空';
+    if (CXP.qa('input[type=text], textarea', li).length || blankInputs(li).length || richEditors(li).length) return '填空';
     return '未知';
   };
 
@@ -68,8 +78,10 @@
   const letterOf = (el, fallbackIndex) => {
     const fallback = String.fromCharCode(65 + fallbackIndex);
     if (!el) return fallback;
-    const marker = el.querySelector('.num_option, .circle, .opt-letter, .num, i, em, b');
-    const cands = [CXP.text(marker), CXP.text(el).slice(0, 4)];
+    const marker = el.querySelector('.num_option, .num_option_dx, .circle, .opt-letter, .num, i, em, b');
+    const dataAttr = (marker && marker.getAttribute && marker.getAttribute('data')) ||
+      (el.getAttribute && el.getAttribute('data')) || '';
+    const cands = [dataAttr, CXP.text(marker), CXP.text(el).slice(0, 4)];
     for (let i = 0; i < cands.length; i++) {
       const m = String(cands[i] || '').match(/^\s*([A-Ha-h])(?=[、.．)）:：\s]|$)/);
       if (m) return m[1].toUpperCase();
@@ -78,7 +90,7 @@
   };
 
   const fromInputs = (li) => {
-    const inputs = CXP.qa('input[type=radio], input[type=checkbox]', li).filter((i) => !i.disabled);
+    const inputs = CXP.qa('input[type=radio], input[type=checkbox]', li).filter((i) => !i.disabled && !CXP.inPanel(i));
     if (!inputs.length) return [];
     return inputs.map((input, i) => {
       const holder = input.closest('.answerBg') || input.closest('li') || input.closest('label') || input.parentElement;
@@ -87,7 +99,7 @@
   };
 
   const fromBlocks = (li, sel) => {
-    const nodes = CXP.qa(sel, li).filter((el) => CXP.isVisible(el) && CXP.text(el).length > 1);
+    const nodes = CXP.qa(sel, li).filter((el) => !CXP.inPanel(el) && CXP.isVisible(el) && CXP.text(el).length >= 1);
     if (nodes.length < 2) return [];
     return nodes.map((el, i) => ({
       input: el.querySelector('input[type=radio], input[type=checkbox]'),
@@ -114,17 +126,30 @@
     return [];
   };
 
+  const CHOSEN_CLS = /(^|\s)(active|on|selected|checked|cur|current|check_answer|check_answer_dx)(\s|$)/i;
+
   const isChosen = (opt) => {
     if (opt.input && opt.input.checked) return true;
     const el = opt.el;
     if (!el) return false;
+    if (CXP.attr(el, 'aria-checked') === 'true' || CXP.attr(el, 'aria-selected') === 'true') return true;
     const cls = String(el.className || '') + ' ' + String((el.parentElement && el.parentElement.className) || '');
-    return /(^|\s)(active|on|selected|checked|cur|current)(\s|$)/i.test(cls);
+    if (CHOSEN_CLS.test(cls)) return true;
+    // 学习通 mooc2 新皮肤把选中类 check_answer / check_answer_dx 加在子元素 .num_option 上
+    const inner = CXP.qa('.num_option, .num_option_dx, .choice, [class*="check_answer"], [aria-checked="true"], [aria-selected="true"]', el);
+    for (let i = 0; i < inner.length; i++) {
+      const node = inner[i];
+      if (CXP.attr(node, 'aria-checked') === 'true' || CXP.attr(node, 'aria-selected') === 'true') return true;
+      if (CHOSEN_CLS.test(String(node.className || ''))) return true;
+    }
+    return false;
   };
 
   const selectOption = (opt) => {
     if (isChosen(opt)) return true;
-    const targets = [opt.el, opt.input].filter(Boolean);
+    const targets = [];
+    if (opt.el) targets.push(opt.el);
+    if (opt.input && opt.input !== opt.el) targets.push(opt.input);
     for (let i = 0; i < targets.length; i++) {
       try { targets[i].click(); } catch (_) {}
       if (isChosen(opt)) return true;
@@ -288,6 +313,9 @@
         try { ok = doc.execCommand('insertText', false, value); } catch (_) {}
         if (!ok) body.textContent = value;
         body.dispatchEvent(new Event('input', { bubbles: true }));
+        body.dispatchEvent(new Event('change', { bubbles: true }));
+        try { body.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'a' })); } catch (_) {}
+        try { body.blur(); } catch (_) {}
         return String(body.textContent || '').trim().length > 0;
       } catch (_) {
         return false;
@@ -370,16 +398,37 @@
       return true;
     };
   /* ---------------- 答案映射 ---------------- */
-  const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE'];
-  const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE'];
+  const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE', 'Y', 'YES', 'RIGHT'];
+  const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE', 'N', 'NO', 'WRONG'];
+  const JUDGE_OPT_FALSE_RE = /不正确|不对|错误|错|否|×|\b(?:FALSE|WRONG|NO|F|X)\b/i;
+  const JUDGE_OPT_TRUE_RE = /正确|对|是|√|\b(?:TRUE|RIGHT|YES|T)\b/i;
 
   const stripLetter = (t) => String(t || '').replace(/^\s*[A-Ha-h]\s*[、.．)）:：]?\s*/, '');
+
+  const matchOneText = (opts, rawPart) => {
+    const target = CXP.norm(rawPart);
+    if (!target) return null;
+    let hit = opts.find((o) => CXP.norm(stripLetter(o.text)) === target);
+    if (!hit && target.length >= 2) {
+      hit = opts.find((o) => {
+        const t = CXP.norm(stripLetter(o.text));
+        return t && t.length >= 2 && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+      });
+    }
+    if (!hit && target.length >= 2) {
+      hit = opts.find((o) => {
+        const t = CXP.norm(o.text);
+        return t && t.length >= 2 && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+      });
+    }
+    return hit || null;
+  };
 
   const mapAnswer = (opts, answer, type) => {
     const raw = String(answer == null ? '' : answer).trim();
     if (!raw || !opts || !opts.length) return [];
 
-    const compact = raw.toUpperCase().replace(/[\s,，、;；]+/g, '');
+    const compact = raw.toUpperCase().replace(/[\s,，、;；|｜]+/g, '');
 
     if (/^[A-H]{1,8}$/.test(compact)) {
       const byLetter = compact.split('').map((ch) => opts.find((o) => o.letter === ch)).filter(Boolean);
@@ -391,31 +440,35 @@
     const up = raw.toUpperCase();
     if (type === '判断' || JUDGE_TRUE.indexOf(up) >= 0 || JUDGE_FALSE.indexOf(up) >= 0) {
       const wantTrue = JUDGE_TRUE.indexOf(up) >= 0;
-      const pool = wantTrue ? JUDGE_TRUE : JUDGE_FALSE;
       const hit = opts.find((o) => {
-        const t = o.text.toUpperCase();
-        return pool.some((w) => t.indexOf(w) >= 0);
+        const clean = stripLetter(o.text).trim();
+        if (JUDGE_OPT_FALSE_RE.test(clean)) return !wantTrue;
+        if (JUDGE_OPT_TRUE_RE.test(clean)) return wantTrue;
+        return false;
       });
       if (hit) return [hit];
       return opts.length ? [opts[wantTrue ? 0 : Math.min(1, opts.length - 1)]] : [];
     }
 
-    const target = CXP.norm(raw);
-    if (!target) return [];
-    let hit = opts.find((o) => CXP.norm(stripLetter(o.text)) === target);
-    if (!hit) {
-      hit = opts.find((o) => {
-        const t = CXP.norm(stripLetter(o.text));
-        return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+    // 优先整串精确匹配单个选项（防止含顿号的单个选项被拆分）
+    const fullTarget = CXP.norm(raw);
+    if (!fullTarget) return [];
+    const exactSingle = opts.find((o) => CXP.norm(stripLetter(o.text)) === fullTarget);
+    if (exactSingle) return [exactSingle];
+
+    // 多选或分隔文本答案（如 "HTTP、FTP、SMTP" / "封装|继承|多态"）逐项匹配
+    const parts = raw.split(/[|｜#＃、,，;；\n]+/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      const matched = [];
+      parts.forEach((part) => {
+        const hit = matchOneText(opts, part);
+        if (hit && matched.indexOf(hit) < 0) matched.push(hit);
       });
+      if (matched.length) return matched;
     }
-    if (!hit) {
-      hit = opts.find((o) => {
-        const t = CXP.norm(o.text);
-        return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
-      });
-    }
-    return hit ? [hit] : [];
+
+    const single = matchOneText(opts, raw);
+    return single ? [single] : [];
   };
 
   /* ---------------- 解析与应用 ---------------- */
@@ -430,6 +483,7 @@
 
     const type = readType(li, rawTitle);
     const opts = readOptions(li);
+    const root = resolveRoot(li);
 
     return {
       li: li,
@@ -437,7 +491,7 @@
       type: type,
       opts: opts,
       optTexts: opts.map((o) => o.letter + '. ' + o.text),
-      hasBlank: blankInputs(li).length > 0
+      hasBlank: blankInputs(root).length > 0 || richEditors(root).length > 0
     };
   };
 
@@ -478,16 +532,17 @@
     const blocks = readOptions(li);
     if (blocks.length) return blocks.some(isChosen);
 
-    const blanks = blankInputs(resolveRoot(li));
-    if (blanks.length) return blanks.every((el) => readBlank(el).trim().length > 0);
-
-    const rich = richEditors(resolveRoot(li));
-    if (rich.length) {
-      return rich.every((frame) => {
-        try { return String(frame.contentDocument.body.textContent || '').trim().length > 0; }
-        catch (_) { return false; }
-      });
-    }
+    const root = resolveRoot(li);
+    const blanks = blankInputs(root);
+    const rich = richEditors(root);
+    const blanksOk = blanks.length > 0 && blanks.every((el) => readBlank(el).trim().length > 0);
+    const richOk = rich.length > 0 && rich.every((frame) => {
+      try { return String(frame.contentDocument.body.textContent || '').trim().length > 0; }
+      catch (_) { return false; }
+    });
+    if (blanks.length && rich.length) return blanksOk || richOk;
+    if (blanks.length) return blanksOk;
+    if (rich.length) return richOk;
 
     return false;
   };
@@ -509,15 +564,17 @@
 
   /* ---------------- 提交 ---------------- */
   const SUBMIT_SELECTORS = [
-    '#tempsave',
     '#submitBtn',
     '.submitBtn',
     '.btnSubmit',
     '.completeBtn',
+    '.Btn_blue_1',
     '.Btn_blue',
     '.tiJiao',
     '#submit',
-    'a[onclick*="saveWork"]',
+    'a[onclick*="btnBlueSubmit"]',
+    'a[onclick*="submitWork"]',
+    'a[onclick*="subWork"]',
     'a[onclick*="submit"]',
     'input[value*="提交"]',
     'input[value*="交卷"]',
@@ -525,13 +582,22 @@
   ];
 
   const SUBMIT_TEXT = /^(提交|提交作业|提交答案|保存并提交|交卷|确认提交|立即提交|提交试卷)$/;
+  const NON_SUBMIT_TEXT = /(暂时保存|保存草稿|暂存|取消|返回|重做|查看|上一题|下一题)/;
 
   const findSubmitButton = () => {
-    const bySel = CXP.pickVisible(SUBMIT_SELECTORS);
-    if (bySel) return bySel;
+    for (let i = 0; i < SUBMIT_SELECTORS.length; i++) {
+      const list = CXP.qa(SUBMIT_SELECTORS[i]);
+      for (let j = 0; j < list.length; j++) {
+        const el = list[j];
+        if (CXP.inPanel(el) || !CXP.isVisible(el)) continue;
+        const txt = CXP.btnText(el);
+        if (txt && NON_SUBMIT_TEXT.test(txt)) continue;
+        return el;
+      }
+    }
 
-    const byText = CXP.qa('a, button, input[type=button], div, span').filter(
-      (el) => CXP.isVisible(el) && SUBMIT_TEXT.test(CXP.text(el))
+    const byText = CXP.qa('a, button, input[type=button], input[type=submit], div, span').filter(
+      (el) => !CXP.inPanel(el) && CXP.isVisible(el) && el.children.length <= 2 && SUBMIT_TEXT.test(CXP.btnText(el))
     );
     return byText[0] || null;
   };
@@ -690,13 +756,51 @@
 
     Q.running = true;
     try {
+      const rev = CXP.bank ? CXP.bank.revision : 0;
+      if (Q.triedRev !== rev) {
+        Q.tried.clear();
+        Q.triedRev = rev;
+      }
+
       const before = Q.progress();
       Q.total = before.total;
       Q.answered = before.answered;
 
+      const buildPending = (unansweredNums) => unansweredNums.map((n) => {
+        const li = list[n - 1];
+        const title = li ? CXP.cleanTitle(readTitle(li)) : '';
+        return { i: n, title: (title || '第 ' + n + ' 题').slice(0, 60) };
+      });
+
       if (!before.unanswered.length) {
-        CXP.log('全部 ' + before.total + ' 题已作答，检查提交');
-        await planSubmit(exam, before, []);
+        const doneSig = before.answered + '/' + before.total + '|' + (exam ? 1 : 0) + '|' + Q.submitAttempts;
+        if (Q.lastAllDoneSig !== doneSig) {
+          Q.lastAllDoneSig = doneSig;
+          CXP.log('全部 ' + before.total + ' 题已作答，检查提交');
+          await planSubmit(exam, before, []);
+        }
+        return;
+      }
+      Q.lastAllDoneSig = '';
+
+      const todoRaw = before.unanswered
+        .map((n) => ({ li: list[n - 1], number: n }))
+        .filter((x) => x.li);
+      const parsedAll = todoRaw.map((x) => Object.assign(Q.parse(x.li), { number: x.number }));
+      const toSolve = parsedAll.filter((p) => {
+        if (!p.title) return false;
+        const tkey = p.number + '|' + CXP.norm(p.title);
+        return !Q.tried.has(tkey);
+      });
+
+      if (!toSolve.length) {
+        if (exam) {
+          CXP.toTop({
+            type: 'status',
+            key: 'exam',
+            value: { total: before.total, answered: before.answered, pending: buildPending(before.unanswered).slice(0, 40) }
+          });
+        }
         return;
       }
 
@@ -705,12 +809,10 @@
           (before.answered ? '（已有 ' + before.answered + ' 题作答）' : '') + '，开始求解');
         Q.announced = true;
       } else {
-        CXP.log('继续处理剩余 ' + before.unanswered.length + ' 题');
+        CXP.log('继续处理剩余 ' + toSolve.length + ' 题');
       }
 
-      const todo = before.unanswered.map((n) => list[n - 1]).filter(Boolean);
-      const parsed = todo.map(Q.parse).filter((p) => p.title);
-      const items = parsed.map((p, i) => ({
+      const items = toSolve.map((p, i) => ({
         idx: i,
         question: p.title,
         kind: p.type,
@@ -718,23 +820,23 @@
       }));
 
       const answers = await CXP.solver.solveMany(items);
-      const pending = [];
 
-      for (let i = 0; i < parsed.length; i++) {
-        const p = parsed[i];
+      for (let i = 0; i < toSolve.length; i++) {
+        const p = toSolve[i];
         const a = answers.get(i);
-        const number = before.unanswered[i] || (i + 1);
+        const number = p.number;
+        const tkey = number + '|' + CXP.norm(p.title);
 
         if (!a || !a.answer) {
           CXP.log('[' + number + '] 三通道均未解出：' + p.title.slice(0, 30), 'warn');
-          pending.push({ i: number, title: p.title.slice(0, 60) });
+          Q.tried.add(tkey);
           await CXP.bank.markPending(p.title, p.optTexts, p.type);
           continue;
         }
 
         if (p.type === '简答') {
           CXP.log('[' + number + '] 简答已取到参考文本，需人工确认：' + p.title.slice(0, 24), 'warn');
-          pending.push({ i: number, title: p.title.slice(0, 60) });
+          Q.tried.add(tkey);
           continue;
         }
 
@@ -745,7 +847,7 @@
           CXP.log('[' + a.source + '] ' + p.title.slice(0, 24) + '… → ' + a.answer);
         } else {
           CXP.log('[' + number + '] 答案写入失败：' + a.answer, 'warn');
-          pending.push({ i: number, title: p.title.slice(0, 60) });
+          Q.tried.add(tkey);
         }
         await CXP.sleep(150);
       }
@@ -755,7 +857,7 @@
       Q.answered = after.answered;
       CXP.log('本轮结束：' + after.answered + '/' + after.total + ' · ' + CXP.solver.summary());
 
-      await planSubmit(exam, after, pending);
+      await planSubmit(exam, after, buildPending(after.unanswered));
     } finally {
       Q.running = false;
     }
@@ -765,14 +867,18 @@
     Q.submitted = false;
     Q.submitAttempts = 0;
     Q.lastPassAt = 0;
+    Q.lastAllDoneSig = '';
     Q.announced = false;
+    Q.tried.clear();
+    if (CXP.solver && CXP.solver.clearCache) CXP.solver.clearCache();
     Q.tick();
   };
 
   /* ---------------- 复核定位 / 标黄 ---------------- */
   Q.scrollTo = (idx) => {
     const list = findQuestions();
-    const li = list[Number(idx) - 1] || list[Number(idx)];
+    const n = Number(idx);
+    const li = n >= 1 ? list[n - 1] : list[0];
     if (!li) return false;
     try { li.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
     catch (_) { try { li.scrollIntoView(); } catch (_) {} }

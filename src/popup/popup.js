@@ -20,6 +20,7 @@
   const deepMerge = (base, patch) => {
     if (!patch || typeof patch !== 'object') return base;
     Object.keys(patch).forEach((k) => {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
       const v = patch[k];
       if (v && typeof v === 'object' && !Array.isArray(v)) {
         base[k] = deepMerge(base[k] && typeof base[k] === 'object' ? base[k] : {}, v);
@@ -63,17 +64,16 @@
 
   let cfg = clone(window.CX_DEFAULTS);
 
+  /** 直接在用户手势中请求权限，避免前置 await 丢失 user gesture；已授权时浏览器会直接返回 true */
   const ensureOrigin = async (url) => {
     let origin;
     try { origin = new URL(url).origin; } catch (_) { return false; }
     if (!(typeof chrome !== 'undefined' && chrome.permissions)) return true;
     const pattern = origin + '/*';
     try {
-      const has = await chrome.permissions.contains({ origins: [pattern] });
-      if (has) return true;
       return await chrome.permissions.request({ origins: [pattern] });
     } catch (_) {
-      return false;
+      try { return await chrome.permissions.contains({ origins: [pattern] }); } catch (_2) { return false; }
     }
   };
 
@@ -153,9 +153,14 @@
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = c.enabled;
-      cb.addEventListener('change', async () => {
-        await CXP.bank.setCourseEnabled(c.name, cb.checked);
-      });
+      if (!c.name) {
+        cb.disabled = true;
+        cb.title = '未分类题库始终参与匹配，如需停用全部本地题库请关闭上方「启用本地题库」';
+      } else {
+        cb.addEventListener('change', async () => {
+          await CXP.bank.setCourseEnabled(c.name, cb.checked);
+        });
+      }
 
       const name = document.createElement('span');
       name.textContent = c.label + ' · ' + c.count + ' 条';
@@ -195,14 +200,23 @@
   };
 
   /* ---------------- 配置项绑定 ---------------- */
-  const bind = () => {
+  const syncInputs = () => {
     PATH_IDS.forEach((path) => {
       const el = $(path);
       if (!el) return;
-
       const val = getPath(cfg, path);
       if (el.type === 'checkbox') el.checked = !!val;
       else el.value = val == null ? '' : val;
+    });
+    refreshSpeed();
+    document.body.classList.toggle('off', !cfg.enabled);
+  };
+
+  const bind = () => {
+    syncInputs();
+    PATH_IDS.forEach((path) => {
+      const el = $(path);
+      if (!el) return;
 
       const ev = el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input';
 
@@ -213,13 +227,9 @@
         if (path === 'ai.batchSize') v = Math.min(10, Math.max(1, Number(v) || 6));
 
         setPath(cfg, path, v);
-        await store.writeCfg(cfg);
-
+        if (path === 'enabled') document.body.classList.toggle('off', !v);
         if (path === 'video.speed') refreshSpeed();
-
-        if (path === 'exam.guard' && v) {
-          setAiResult('');
-        }
+        if (path === 'exam.guard' && v) setAiResult('');
 
         if (path === 'ai.provider') {
           const preset = PROVIDERS[v] || {};
@@ -228,30 +238,49 @@
             cfg.ai.model = preset.model;
             if ($('ai.baseUrl')) $('ai.baseUrl').value = preset.baseUrl;
             if ($('ai.model')) $('ai.model').value = preset.model;
-            await store.writeCfg(cfg);
           }
+          let ok = true;
+          if (cfg.ai.enabled && cfg.ai.baseUrl) ok = await ensureOrigin(cfg.ai.baseUrl);
+          await store.writeCfg(cfg);
           if (cfg.ai.enabled) {
-            const ok = await ensureOrigin(cfg.ai.baseUrl);
             setAiResult(ok ? '已切换到 ' + preset.label + '，记得填 Key' : '未获得 ' + cfg.ai.baseUrl + ' 的访问授权', ok ? 'ok' : 'err');
           }
           return;
         }
 
-        if ((path === 'ai.enabled' && v) || (path === 'ai.baseUrl' && cfg.ai.enabled)) {
+        if (path === 'ai.enabled' && v) {
+          const ok = await ensureOrigin(cfg.ai.baseUrl);
+          await store.writeCfg(cfg);
+          setAiResult(ok ? '已授权 ' + cfg.ai.baseUrl : '未获得该域名访问授权，AI 兜底会失败', ok ? 'ok' : 'err');
+          return;
+        }
+
+        if (path === 'tiku.enabled' && v) {
+          const ok = await ensureOrigin(cfg.tiku.url);
+          await store.writeCfg(cfg);
+          setTikuResult(ok ? '已授权 ' + cfg.tiku.url : '未获得该接口域名的访问授权', ok ? 'ok' : 'err');
+          return;
+        }
+
+        await store.writeCfg(cfg);
+      });
+
+      // URL 输入框只在失焦/回车（change）时申请权限，避免每敲一个字符就弹授权框
+      if (path === 'ai.baseUrl') {
+        el.addEventListener('change', async () => {
+          if (!cfg.ai.enabled || !cfg.ai.baseUrl) return;
           const ok = await ensureOrigin(cfg.ai.baseUrl);
           setAiResult(ok ? '已授权 ' + cfg.ai.baseUrl : '未获得该域名访问授权，AI 兜底会失败', ok ? 'ok' : 'err');
-        }
-
-        if (path === 'tiku.enabled' || (path === 'tiku.url' && cfg.tiku.enabled)) {
-          if (cfg.tiku.enabled) {
-            const ok = await ensureOrigin(cfg.tiku.url);
-            setTikuResult(ok ? '已授权 ' + cfg.tiku.url : '未获得该接口域名的访问授权', ok ? 'ok' : 'err');
-          }
-        }
-      });
+        });
+      }
+      if (path === 'tiku.url') {
+        el.addEventListener('change', async () => {
+          if (!cfg.tiku.enabled || !cfg.tiku.url) return;
+          const ok = await ensureOrigin(cfg.tiku.url);
+          setTikuResult(ok ? '已授权 ' + cfg.tiku.url : '未获得该接口域名的访问授权', ok ? 'ok' : 'err');
+        });
+      }
     });
-
-    refreshSpeed();
   };
 
   /* ---------------- 题库导入导出 ---------------- */
@@ -265,7 +294,8 @@
       const nameFromFile = file.name.replace(/\.[^.]+$/, '');
       const inputCourse = ($('importCourse') && $('importCourse').value.trim()) || '';
       const n = await CXP.bank.import(text, {
-        course: inputCourse || nameFromFile,
+        forceCourse: inputCourse,
+        course: nameFromFile,
         preferNew: !!(cfg.bank && cfg.bank.preferNew)
       });
       refreshBank();
@@ -278,7 +308,7 @@
       if (!text) return setAiResult('请先粘贴题库内容', 'err');
       const inputCourse = ($('importCourse') && $('importCourse').value.trim()) || '';
       const n = await CXP.bank.import(text, {
-        course: inputCourse,
+        forceCourse: inputCourse,
         preferNew: !!(cfg.bank && cfg.bank.preferNew)
       });
       refreshBank();
@@ -329,6 +359,7 @@
       setAiResult('测试中…');
       const ok = await ensureOrigin(cfg.ai.baseUrl);
       if (!ok) return setAiResult('未获得 ' + cfg.ai.baseUrl + ' 的访问授权', 'err');
+      await store.writeCfg(cfg);
 
       let res = null;
       try {
@@ -365,6 +396,7 @@
       setTikuResult('测试中…');
       const ok = await ensureOrigin(cfg.tiku.url);
       if (!ok) return setTikuResult('未获得 ' + cfg.tiku.url + ' 的访问授权', 'err');
+      await store.writeCfg(cfg);
 
       let res = null;
       try {
@@ -497,8 +529,9 @@
       useNew.className = 'mini';
       useNew.textContent = '用新';
       useNew.addEventListener('click', async () => {
+        useNew.disabled = true;
+        keepOld.disabled = true;
         await CXP.bank.resolveConflict(entry.i, true);
-        renderConflicts();
         refreshBank();
       });
 
@@ -506,6 +539,8 @@
       keepOld.className = 'mini danger';
       keepOld.textContent = '留旧';
       keepOld.addEventListener('click', async () => {
+        useNew.disabled = true;
+        keepOld.disabled = true;
         await CXP.bank.resolveConflict(entry.i, false);
         renderConflicts();
       });
@@ -542,16 +577,25 @@
   };
 
   /* ---------------- 批量采集 ---------------- */
-  const activeTab = () => new Promise((resolve) => {
+  const targetTab = () => new Promise((resolve) => {
     if (!(typeof chrome !== 'undefined' && chrome.tabs)) return resolve(null);
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => resolve((tabs && tabs[0]) || null));
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const cur = (tabs && tabs[0]) || null;
+      if (cur && cur.url && /chaoxing\.com|\.edu\.cn/i.test(cur.url)) return resolve(cur);
+      // 选项页在独立标签页打开时，当前活动标签就是设置页本身；改找最近访问的学习通标签页
+      chrome.tabs.query({ url: ['*://*.chaoxing.com/*', '*://*.edu.cn/*'] }, (list) => {
+        if (!list || !list.length) return resolve(cur);
+        list.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+        resolve(list[0]);
+      });
+    });
   });
 
   const sendToTab = (msg) => new Promise((resolve) => {
-    activeTab().then((tab) => {
-      if (!tab) return resolve({ ok: false, error: '没有活动标签页' });
+    targetTab().then((tab) => {
+      if (!tab) return resolve({ ok: false, error: '没有找到学习通标签页' });
       try {
-        chrome.tabs.sendMessage(tab.id, msg, (res) => {
+        chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 }, (res) => {
           const err = chrome.runtime.lastError;
           resolve(err ? { ok: false, error: err.message } : (res || { ok: false, error: '无响应' }));
         });
@@ -642,10 +686,14 @@
     bindTodo();
     bindConflicts();
 
-    /* 其它上下文（页面采集、AI 回写）改了题库/待办，这里跟着刷新 */
+    /* 其它上下文（悬浮面板、页面采集、AI 回写）改了配置/题库/待办，这里跟着刷新 */
     if (hasChrome() && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local') return;
+        if (changes.cx_cfg && changes.cx_cfg.newValue) {
+          cfg = deepMerge(clone(window.CX_DEFAULTS), changes.cx_cfg.newValue || {});
+          syncInputs();
+        }
         if (changes.cx_todo) refreshTodo();
         if (CXP.bank.applyStorageChanges(changes)) {
           renderConflicts();

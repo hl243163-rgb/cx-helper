@@ -207,12 +207,14 @@
   /* ---------------- 播放控制 ---------------- */
   const play = async (v) => {
     try {
-      const p = v.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      await v.play();
       if (!v.paused) return true;
     } catch (_) {}
 
-    const btn = CXP.pickVisible(PLAY_SELECTORS);
+    const btn = PLAY_SELECTORS.reduce((found, sel) => {
+      if (found) return found;
+      return CXP.qa(sel).find((el) => !CXP.inPanel(el) && CXP.isVisible(el)) || null;
+    }, null);
     if (btn) {
       btn.click();
       CXP.log('点击播放按钮');
@@ -293,42 +295,68 @@
     return false;
   };
 
+  const stripOptLetter = (t) => String(t || '').replace(/^\s*[A-Ha-h]\s*[、.．)）:：]?\s*/, '');
+  const JUDGE_OPT_FALSE_RE = /不正确|不对|错误|错|否|×|\b(?:FALSE|WRONG|NO|F|X)\b/i;
+  const JUDGE_OPT_TRUE_RE = /正确|对|是|√|\b(?:TRUE|RIGHT|YES|T)\b/i;
+
+  const matchOptText = (opts, rawPart) => {
+    const target = CXP.norm(rawPart);
+    if (!target) return null;
+    let hit = opts.find((o) => CXP.norm(stripOptLetter(o.text)) === target);
+    if (!hit && target.length >= 2) {
+      hit = opts.find((o) => {
+        const t = CXP.norm(stripOptLetter(o.text));
+        return t && t.length >= 2 && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+      });
+    }
+    return hit || null;
+  };
+
   const pickByAnswer = (opts, answer, type) => {
     const raw = String(answer == null ? '' : answer).trim();
-    if (!raw) return [];
+    if (!raw || !opts || !opts.length) return [];
 
     // 1) 纯选项字母
-    const compact = raw.toUpperCase().replace(/[\s,，、;；]+/g, '');
+    const compact = raw.toUpperCase().replace(/[\s,，、;；|｜]+/g, '');
     if (/^[A-H]{1,8}$/.test(compact)) {
       return compact.split('').map((ch) => opts.find((o) => o.letter === ch)).filter(Boolean);
     }
 
     // 2) 判断题语义
-    const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE', 'Y', 'YES'];
-    const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE', 'N', 'NO'];
+    const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE', 'Y', 'YES', 'RIGHT'];
+    const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE', 'N', 'NO', 'WRONG'];
     const up = raw.toUpperCase();
     if (type === '判断' || JUDGE_TRUE.indexOf(up) >= 0 || JUDGE_FALSE.indexOf(up) >= 0) {
       const wantTrue = JUDGE_TRUE.indexOf(up) >= 0 || /^(对|正确|是|√)$/.test(raw);
-      const pool = wantTrue ? JUDGE_TRUE : JUDGE_FALSE;
       const hit = opts.find((o) => {
-        const t = o.text.toUpperCase();
-        return pool.some((w) => t.indexOf(w) >= 0);
+        const clean = stripOptLetter(o.text).trim();
+        if (JUDGE_OPT_FALSE_RE.test(clean)) return !wantTrue;
+        if (JUDGE_OPT_TRUE_RE.test(clean)) return wantTrue;
+        return false;
       });
       if (hit) return [hit];
       // 兜底：第一个选项为“对”，第二个为“错”
       return opts.length ? [opts[wantTrue ? 0 : Math.min(1, opts.length - 1)]] : [];
     }
 
-    // 3) 文本匹配
-    const target = CXP.norm(raw);
-    if (!target) return [];
-    const exact = opts.find((o) => CXP.norm(o.text) === target);
+    // 3) 文本匹配（支持多选分隔文本）
+    const fullTarget = CXP.norm(raw);
+    if (!fullTarget) return [];
+    const exact = opts.find((o) => CXP.norm(stripOptLetter(o.text)) === fullTarget);
     if (exact) return [exact];
-    const loose = opts.find((o) => {
-      const t = CXP.norm(o.text).replace(/^[a-h]/, '');
-      return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
-    });
-    return loose ? [loose] : [];
+
+    const parts = raw.split(/[|｜#＃、,，;；\n]+/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      const matched = [];
+      parts.forEach((part) => {
+        const hit = matchOptText(opts, part);
+        if (hit && matched.indexOf(hit) < 0) matched.push(hit);
+      });
+      if (matched.length) return matched;
+    }
+
+    const single = matchOptText(opts, raw);
+    return single ? [single] : [];
   };
 
   const answerQuiz = async (box) => {
@@ -336,12 +364,19 @@
     const question = CXP.text(titleEl) || CXP.text(box).slice(0, 200);
     const opts = readQuizOptions(box);
     const isMulti = CXP.qa('input[type=checkbox]', box).length > 0;
-    const type = isMulti ? '多选' : (/^[对错]|正确|错误/.test(opts.map((o) => o.text).join('')) && opts.length === 2 ? '判断' : '单选');
+    const isJudge = !isMulti && opts.length === 2 &&
+      opts.every((o) => /^(?:对|错|正确|错误|是|否|√|×|true|false)$/i.test(stripOptLetter(o.text).trim()));
+    const type = isMulti ? '多选' : (isJudge ? '判断' : '单选');
 
     CXP.log('视频弹窗题(' + type + ')：' + question.slice(0, 46) + (question.length > 46 ? '…' : ''));
 
     let answer = '';
-    const packed = { question: question, kind: type, options: opts.map((o) => o.letter + '. ' + o.text) };
+    const packed = {
+      question: question,
+      kind: type,
+      course: CXP.courseName ? CXP.courseName() : '',
+      options: opts.map((o) => o.letter + '. ' + o.text)
+    };
 
     const solved = await CXP.solver.solveSingle(packed);
     if (solved && solved.answer) {
@@ -367,12 +402,18 @@
     }
 
     const picked = pickByAnswer(opts, answer, type);
+    if (!picked.length) {
+      CXP.log('弹窗题答案「' + answer + '」无法匹配任何选项，已跳过并记入待补', 'warn');
+      await CXP.bank.markPending(question, opts.map((o) => o.letter + '. ' + o.text), type);
+      markSolved(box);
+      return false;
+    }
     picked.forEach(clickOption);
     await CXP.sleep(350);
     submitQuiz(box);
     markSolved(box);
     V.solved++;
-    CXP.log('弹窗题已提交：' + (picked.map((o) => o.letter).join('') || answer));
+    CXP.log('弹窗题已提交：' + picked.map((o) => o.letter).join(''));
 
     await CXP.sleep(1200);
     const v = V.el;
@@ -425,6 +466,7 @@
     v.__cxpBound = true;
 
     v.addEventListener('ratechange', () => {
+      if (!CXP.cfg || !CXP.cfg.enabled) return;
       // 只对任务点视频强制倍速；否则会改到页面上的课件/投屏播放器
       if (!canDrive()) return;
       const rate = Number(CXP.cfg.video.speed) || 1;
@@ -433,6 +475,7 @@
       }
     });
 
+    v.addEventListener('playing', () => { V.sawPlaying = true; });
     v.addEventListener('ended', () => onEnd(v));
 
     v.addEventListener('pause', () => {
@@ -509,4 +552,5 @@
   /* 供自检与排障使用 */
   V.isAuxFrame = isAuxFrame;
   V.canNavigate = canNavigate;
+  V.pickByAnswer = pickByAnswer;
 })();

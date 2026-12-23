@@ -115,6 +115,26 @@ try {
   errors.push('种子题库无法解析: ' + e.message);
 }
 
+/* 版本一致性校验 */
+try {
+  const pkg = readJson('package.json');
+  if (pkg.version !== manifest.version) errors.push(`package.json version(${pkg.version}) 与 manifest(${manifest.version}) 不一致`);
+  const utilSrc = fs.readFileSync(path.join(ROOT, 'src/content/core/util.js'), 'utf8');
+  const mVer = utilSrc.match(/CXP\.VERSION\s*=\s*['"]([^'"]+)['"]/);
+  if (!mVer || mVer[1] !== manifest.version) {
+    errors.push(`util.js CXP.VERSION(${mVer ? mVer[1] : '缺失'}) 与 manifest(${manifest.version}) 不一致`);
+  }
+  if (exists('dist/cx-helper.user.js')) {
+    const usHead = fs.readFileSync(path.join(ROOT, 'dist/cx-helper.user.js'), 'utf8').slice(0, 1000);
+    const uVer = usHead.match(/\/\/\s*@version\s+(\S+)/);
+    if (!uVer || uVer[1] !== manifest.version) {
+      warns.push(`dist/cx-helper.user.js @version(${uVer ? uVer[1] : '缺失'}) 与 manifest(${manifest.version}) 不一致，请运行 npm run build`);
+    }
+  }
+} catch (e) {
+  warns.push('版本一致性检查异常: ' + e.message);
+}
+
 /* 汇总 */
 console.log('通过项：');
 ok.forEach((s) => console.log('  ✓ ' + s));

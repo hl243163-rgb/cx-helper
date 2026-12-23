@@ -5,7 +5,7 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.5.2
+// @version      1.5.3
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
@@ -33,7 +33,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.5.2';
+  CXP.VERSION = '1.5.3';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -52,7 +52,14 @@
 
   CXP.toTop = (msg) => {
     try {
-      if (isTop()) return;
+      if (!msg) return;
+      if (isTop()) {
+        if (msg.type === 'status') {
+          CXP.status[msg.key] = msg.value;
+          if (CXP.panel && CXP.panel.setStatus) CXP.panel.setStatus(msg.key, msg.value);
+        }
+        return;
+      }
       window.top.postMessage(Object.assign({ __cxp: 1 }, msg), '*');
     } catch (_) {}
   };
@@ -125,25 +132,37 @@
 
   CXP.text = (el) => (el ? String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '');
 
+  CXP.btnText = (el) => {
+    if (!el) return '';
+    if (String(el.tagName || '').toUpperCase() === 'INPUT') return String(el.value || '').replace(/\s+/g, ' ').trim();
+    return CXP.text(el);
+  };
+
+  CXP.inPanel = (el) => !!(el && el.closest && el.closest('#cxp-panel'));
+
   CXP.attr = (el, name) => (el && el.getAttribute ? el.getAttribute(name) || '' : '');
 
   /* ---------------- 文本归一化 ---------------- */
   const FULLWIDTH = /[\uFF01-\uFF5E]/g;
+  const TYPE_TAG_BRACKET = /[【\[][^】\]]{0,16}?(?:单选|多选|判断|填空|简答|论述|名词解释|不定项|计算|材料|阅读理解)[^】\]]{0,12}[】\]]/g;
+  const TYPE_TAG_PAREN = /[（(]\s*(?:(?:单选|多选|判断|填空|简答|论述|名词解释|不定项|计算|材料|阅读理解)题?(?:\s*[,，、/]\s*\d+(?:\.\d+)?\s*分?)?|\d+(?:\.\d+)?\s*分)\s*[）)]/g;
 
   CXP.norm = (input) => String(input == null ? '' : input)
     .replace(FULLWIDTH, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/\u3000/g, ' ')
     .replace(/^\s*(?:第\s*)?\d+\s*(?:题)?\s*[、.．)）]\s*/, '')
+    .replace(TYPE_TAG_PAREN, '')
     .replace(/[（(]\s*[)）]/g, '')
     .replace(/[\s\u00a0]+/g, '')
     .replace(/[“”"'‘’`·]/g, '')
     .replace(/[，。；：、！？,.;:!?~—\-_/\\|\[\]{}<>《》]/g, '')
     .toLowerCase();
 
-  /** 去掉题号与【单选题】这类题型标签，保留纯题干 */
+  /** 去掉题号与【单选题】/(单选题, 5.0分) 这类题型分值标签，保留纯题干 */
   CXP.cleanTitle = (raw) => String(raw || '')
     .replace(/^\s*\d+\s*[、.．)）]\s*/, '')
-    .replace(/[【\[][^】\]]{0,8}?(?:单选|多选|判断|填空|简答|论述|名词解释|不定项)[^】\]]{0,4}[】\]]/g, '')
+    .replace(TYPE_TAG_BRACKET, '')
+    .replace(TYPE_TAG_PAREN, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -236,14 +255,26 @@
       if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
         chrome.runtime.sendMessage(msg, (res) => {
           const err = chrome.runtime.lastError;
-          if (err) CXP.markStale(String(err.message || err));
+          if (err) {
+            const errMsg = String(err.message || err);
+            if (/invalidated/i.test(errMsg) || CXP.ensureFresh().stale) {
+              CXP.markStale(errMsg);
+            }
+            resolve({ error: errMsg });
+            return;
+          }
           resolve(res || null);
         });
         return;
       }
     } catch (e) {
       // 扩展被 reload/更新后，本页的 chrome.* 会抛 "Extension context invalidated"
-      CXP.markStale(String((e && e.message) || e));
+      const errMsg = String((e && e.message) || e);
+      if (/invalidated/i.test(errMsg) || CXP.ensureFresh().stale) {
+        CXP.markStale(errMsg);
+      }
+      resolve({ error: errMsg });
+      return;
     }
     resolve(null);
   });
@@ -304,15 +335,30 @@
     try { walk(window.top, 0); } catch (_) { walk(window, 0); }
   };
 
-  /** 当前课程名：优先页面上的课程标题，其次文档标题首段 */
-  CXP.courseName = () => {
+  const GENERIC_COURSE_TITLE = /^(?:做作业|测验|作业|考试|视频|视频播放|学习通|超星|超星学习通|章节测试|章节测验|查看作业|查看考试|任务点|任务点学习|学生学习|课程学习|Untitled)$/i;
+
+  const extractCourseFromDoc = (doc) => {
+    if (!doc) return '';
     const sels = ['#courseName', '.courseName', '.course-name', '[class*="courseName"]', '.course_title', '#course_title', '.courseTitle'];
-    const el = CXP.pickVisible(sels) || CXP.pick(sels);
+    const el = CXP.pickVisible(sels, doc) || CXP.pick(sels, doc);
     const name = el ? CXP.text(el) : '';
-    if (name && name.length <= 40) return name;
-    const t = String(document.title || '').replace(/\s+/g, ' ').trim();
+    if (name && name.length <= 40 && !GENERIC_COURSE_TITLE.test(name)) return name;
+    const t = String(doc.title || '').replace(/\s+/g, ' ').trim();
     const seg = t.split(/[-_—|·]/)[0].trim();
-    return seg && seg.length <= 40 ? seg : '';
+    return seg && seg.length <= 40 && !GENERIC_COURSE_TITLE.test(seg) ? seg : '';
+  };
+
+  /** 当前课程名：优先页面上的课程标题，其次文档标题首段；子 frame 同源时自动回溯顶层文档 */
+  CXP.courseName = () => {
+    const local = extractCourseFromDoc(document);
+    if (local) return local;
+    if (!isTop()) {
+      try {
+        const topDoc = window.top && window.top.document;
+        if (topDoc && topDoc !== document) return extractCourseFromDoc(topDoc);
+      } catch (_) {}
+    }
+    return '';
   };
 
   /* ---------------- 页面类型 ---------------- */
@@ -337,9 +383,10 @@
   CXP.clickConfirm = async (wordRe) => {
     const re = wordRe || /^(确定|确认|是|继续|好|我知道了)$/;
     const MODAL = '[class*="layer"],[class*="pop"],[class*="dialog"],[class*="mask"],[class*="confirm"],[id*="pop"],[id*="confirm"],[id*="dialog"]';
-    const cands = CXP.qa('a, button, span, div, input[type=button]').filter((el) => {
+    const cands = CXP.qa('a, button, span, div, input[type=button], input[type=submit]').filter((el) => {
+      if (CXP.inPanel(el)) return false;
       if (!CXP.isVisible(el)) return false;
-      if (!re.test(CXP.text(el))) return false;
+      if (!re.test(CXP.btnText(el))) return false;
       if (el.closest('.questionLi, .Zy_TItle, .answerList, .ans-videoquiz')) return false;
       return !!el.closest(MODAL);
     });
@@ -469,6 +516,7 @@
   const merge = (base, patch) => {
     if (!patch || typeof patch !== 'object') return base;
     Object.keys(patch).forEach((k) => {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
       const v = patch[k];
       if (v && typeof v === 'object' && !Array.isArray(v)) {
         base[k] = merge(base[k] && typeof base[k] === 'object' ? base[k] : {}, v);
@@ -481,6 +529,15 @@
 
   CXP.deepMerge = merge;
   CXP.cfg = merge(clone(DEFAULTS), {});
+  CXP.cfgListeners = CXP.cfgListeners || [];
+  CXP.onCfgChange = (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    CXP.cfgListeners.push(fn);
+    return () => { CXP.cfgListeners = CXP.cfgListeners.filter((f) => f !== fn); };
+  };
+  const notifyCfg = () => {
+    CXP.cfgListeners.forEach((fn) => { try { fn(CXP.cfg); } catch (_) {} });
+  };
 
   CXP.loadCfg = async () => {
     let saved = null;
@@ -503,6 +560,7 @@
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local' || !changes.cx_cfg) return;
         CXP.cfg = merge(clone(DEFAULTS), changes.cx_cfg.newValue || {});
+        notifyCfg();
         CXP.log('收到配置更新，已热重载');
       });
     }
@@ -613,10 +671,11 @@
     },
 
     async setCourseEnabled(name, on) {
+      if (!name) return;
       this.disabled = this.disabled.filter((n) => n !== name);
       if (!on) this.disabled.push(name);
       await this.persistDisabled();
-      CXP.log((on ? '启用' : '停用') + '课程题库：' + (name || '未分类'));
+      CXP.log((on ? '启用' : '停用') + '课程题库：' + name);
     },
 
     activeCount() {
@@ -803,11 +862,15 @@
         const t = line.trim();
         if (!t) return;
         const qm = t.match(/^(?:题目|问题|题干|Q)\s*[:：]\s*(.+)$/i);
-        const am = t.match(/^(?:答案|正确答案|ANSWER|A)\s*[:：]\s*(.+)$/i);
+        const amExplicit = t.match(/^(?:答案|正确答案|ANSWER)\s*[:：]\s*(.+)$/i);
+        const amShort = t.match(/^A\s*[:：]\s*(.+)$/i);
+        const optNext = /^[B-Hb-h]\s*[:：]\s*.+/.test(t);
         const tm = t.match(/^(?:类型|题型|TYPE|T)\s*[:：]\s*(.+)$/i);
-        if (qm) { flush(); cur = { q: qm[1], answer: '', type: '' }; return; }
+        if (qm) { flush(); cur = { q: qm[1], answer: '', type: '', _explicit: false }; return; }
         if (!cur) return;
-        if (am) { cur.answer = am[1]; return; }
+        if (amExplicit) { cur.answer = amExplicit[1]; cur._explicit = true; return; }
+        if (amShort && !cur._explicit && !cur.answer) { cur.answer = amShort[1]; return; }
+        if (optNext && !cur._explicit && cur.answer) { cur.answer = ''; return; }
         if (tm) { cur.type = tm[1]; return; }
         if (!cur.answer && /^[A-Ha-h][A-Ha-h\s、,，]*$/.test(t) && t.length <= 10) {
           cur.answer = t.toUpperCase().replace(/[^A-H]/g, '');
@@ -826,18 +889,21 @@
       if (!raw) return 0;
 
       let items = [];
-      let course = (opts && opts.course) || '';
+      const forceCourse = String((opts && opts.forceCourse) || '').trim();
+      const fallbackCourse = String((opts && opts.course) || '').trim();
+      let course = forceCourse || fallbackCourse;
 
       if (raw[0] === '[' || raw[0] === '{') {
         let data;
         try { data = JSON.parse(raw); } catch (_) { CXP.log('题库 JSON 解析失败', 'error'); return 0; }
-        if (!Array.isArray(data) && data.course) course = String(data.course);
+        const fileCourse = (!Array.isArray(data) && data.course) ? String(data.course).trim() : '';
+        course = forceCourse || fileCourse || fallbackCourse;
         const arr = Array.isArray(data) ? data : (data.items || []);
         items = arr.map((it) => ({
           q: it.q || it.question || it.title || '',
           answer: it.answer == null ? '' : it.answer,
           type: it.type || '',
-          course: it.course || course
+          course: forceCourse || String(it.course || '').trim() || fileCourse || fallbackCourse
         })).filter((it) => it.q && String(it.answer) !== '');
       } else {
         items = bank.parsePlain(raw).map((it) => Object.assign({ course: course }, it));
@@ -856,12 +922,20 @@
         const exist = bank.items.find((x) => keyOf(x) === key);
 
         if (exist) {
-          if (it.type) exist.type = it.type;
-          if (it.course) exist.course = it.course;
-
           const newAnswer = String(it.answer).trim();
-          if (sameAnswer(exist.answer, newAnswer)) { same++; return; }
-          if (preferNew) { exist.answer = newAnswer; updated++; return; }
+          if (sameAnswer(exist.answer, newAnswer)) {
+            if (it.type && !exist.type) exist.type = it.type;
+            if (it.course && !exist.course) exist.course = it.course;
+            same++;
+            return;
+          }
+          if (preferNew) {
+            if (it.type) exist.type = it.type;
+            if (it.course) exist.course = it.course;
+            exist.answer = newAnswer;
+            updated++;
+            return;
+          }
 
           const dup = bank.conflicts.some((c) => CXP.norm(c.q) === key && canon(c.newAnswer) === canon(newAnswer));
           if (!dup) {
@@ -940,15 +1014,38 @@
   CXP.__solverReady = true;
 
   const cache = new Map();
+  const aiCache = new Map();
   const CACHE_LIMIT = 512;
   let cacheConfig = null;
   let cacheRevision = -1;
   let cacheSettings = '';
+  let aiSig = '';
 
-  const cacheResult = (key, result) => {
-    cache.set(key, result);
-    if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  const putLru = (map, key, result) => {
+    map.set(key, result);
+    if (map.size > CACHE_LIMIT) map.delete(map.keys().next().value);
   };
+
+  const cacheResult = (key, result) => putLru(cache, key, result);
+
+  const aiSignature = (cfg) => {
+    const ai = (cfg && cfg.ai) || {};
+    return JSON.stringify([!!ai.enabled, ai.provider || '', ai.baseUrl || '', ai.model || '']);
+  };
+
+  const syncAiCache = () => {
+    const sig = aiSignature(CXP.cfg);
+    if (sig !== aiSig) {
+      aiCache.clear();
+      aiSig = sig;
+    }
+  };
+
+  const aiKeyOf = (item) => JSON.stringify([
+    String((item && item.course) || '').trim(),
+    CXP.norm((item && item.question) || ''),
+    (item && item.kind) || ''
+  ]);
 
   const S = (CXP.solver = {
     stats: { bank: 0, tiku: 0, ai: 0, miss: 0 }
@@ -956,6 +1053,11 @@
 
   S.resetStats = () => {
     S.stats = { bank: 0, tiku: 0, ai: 0, miss: 0 };
+  };
+
+  S.clearCache = () => {
+    cache.clear();
+    aiCache.clear();
   };
 
   S.sourceName = { bank: '本地题库', tiku: '外部题库', ai: 'AI' };
@@ -1062,17 +1164,28 @@
 
   /** 分批请求 AI，返回与 items 等长的数组，未命中为 null */
   S.askAi = async (items) => {
+    syncAiCache();
     const size = Math.max(1, Math.min(10, Number(CXP.cfg.ai.batchSize) || 5));
-    const results = [];
+    const results = new Array(items.length).fill(null);
+    const toAsk = [];
 
-    for (let i = 0; i < items.length; i += size) {
-      const chunk = items.slice(i, i + size);
+    for (let i = 0; i < items.length; i++) {
+      const k = aiKeyOf(items[i]);
+      if (aiCache.has(k)) {
+        results[i] = aiCache.get(k);
+      } else {
+        toAsk.push({ index: i, item: items[i], key: k });
+      }
+    }
+
+    for (let i = 0; i < toAsk.length; i += size) {
+      const chunk = toAsk.slice(i, i + size);
       const payload = {
-        questions: chunk.map((c, j) => ({
+        questions: chunk.map((entry, j) => ({
           i: j + 1,
-          question: c.question,
-          kind: c.kind || '',
-          options: c.options || []
+          question: entry.item.question,
+          kind: entry.item.kind || '',
+          options: entry.item.options || []
         }))
       };
 
@@ -1080,21 +1193,22 @@
 
       if (!res || res.error) {
         if (res && res.error) CXP.log('AI 请求失败：' + res.error, 'warn');
-        chunk.forEach(() => results.push(null));
         continue;
       }
 
       const answers = res.answers || (res.answer ? [{ i: 1, answer: res.answer }] : []);
-      chunk.forEach((c, j) => {
+      for (let j = 0; j < chunk.length; j++) {
+        const entry = chunk[j];
+        const c = entry.item;
         const found = answers.find((a) => Number(a.i) === j + 1);
         if (found && found.answer) {
           S.stats.ai++;
-          CXP.bank.record(c.question, found.answer, c.kind || '', c.course || '');
-          results.push({ answer: found.answer, source: 'AI' });
-        } else {
-          results.push(null);
+          const r = { answer: found.answer, source: 'AI' };
+          putLru(aiCache, entry.key, r);
+          try { await CXP.bank.record(c.question, found.answer, c.kind || '', c.course || '', { source: 'ai' }); } catch (_) {}
+          results[entry.index] = r;
         }
-      });
+      }
 
       await CXP.sleep(150);
     }
@@ -1320,12 +1434,14 @@
   /* ---------------- 播放控制 ---------------- */
   const play = async (v) => {
     try {
-      const p = v.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      await v.play();
       if (!v.paused) return true;
     } catch (_) {}
 
-    const btn = CXP.pickVisible(PLAY_SELECTORS);
+    const btn = PLAY_SELECTORS.reduce((found, sel) => {
+      if (found) return found;
+      return CXP.qa(sel).find((el) => !CXP.inPanel(el) && CXP.isVisible(el)) || null;
+    }, null);
     if (btn) {
       btn.click();
       CXP.log('点击播放按钮');
@@ -1406,42 +1522,68 @@
     return false;
   };
 
+  const stripOptLetter = (t) => String(t || '').replace(/^\s*[A-Ha-h]\s*[、.．)）:：]?\s*/, '');
+  const JUDGE_OPT_FALSE_RE = /不正确|不对|错误|错|否|×|\b(?:FALSE|WRONG|NO|F|X)\b/i;
+  const JUDGE_OPT_TRUE_RE = /正确|对|是|√|\b(?:TRUE|RIGHT|YES|T)\b/i;
+
+  const matchOptText = (opts, rawPart) => {
+    const target = CXP.norm(rawPart);
+    if (!target) return null;
+    let hit = opts.find((o) => CXP.norm(stripOptLetter(o.text)) === target);
+    if (!hit && target.length >= 2) {
+      hit = opts.find((o) => {
+        const t = CXP.norm(stripOptLetter(o.text));
+        return t && t.length >= 2 && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+      });
+    }
+    return hit || null;
+  };
+
   const pickByAnswer = (opts, answer, type) => {
     const raw = String(answer == null ? '' : answer).trim();
-    if (!raw) return [];
+    if (!raw || !opts || !opts.length) return [];
 
     // 1) 纯选项字母
-    const compact = raw.toUpperCase().replace(/[\s,，、;；]+/g, '');
+    const compact = raw.toUpperCase().replace(/[\s,，、;；|｜]+/g, '');
     if (/^[A-H]{1,8}$/.test(compact)) {
       return compact.split('').map((ch) => opts.find((o) => o.letter === ch)).filter(Boolean);
     }
 
     // 2) 判断题语义
-    const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE', 'Y', 'YES'];
-    const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE', 'N', 'NO'];
+    const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE', 'Y', 'YES', 'RIGHT'];
+    const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE', 'N', 'NO', 'WRONG'];
     const up = raw.toUpperCase();
     if (type === '判断' || JUDGE_TRUE.indexOf(up) >= 0 || JUDGE_FALSE.indexOf(up) >= 0) {
       const wantTrue = JUDGE_TRUE.indexOf(up) >= 0 || /^(对|正确|是|√)$/.test(raw);
-      const pool = wantTrue ? JUDGE_TRUE : JUDGE_FALSE;
       const hit = opts.find((o) => {
-        const t = o.text.toUpperCase();
-        return pool.some((w) => t.indexOf(w) >= 0);
+        const clean = stripOptLetter(o.text).trim();
+        if (JUDGE_OPT_FALSE_RE.test(clean)) return !wantTrue;
+        if (JUDGE_OPT_TRUE_RE.test(clean)) return wantTrue;
+        return false;
       });
       if (hit) return [hit];
       // 兜底：第一个选项为“对”，第二个为“错”
       return opts.length ? [opts[wantTrue ? 0 : Math.min(1, opts.length - 1)]] : [];
     }
 
-    // 3) 文本匹配
-    const target = CXP.norm(raw);
-    if (!target) return [];
-    const exact = opts.find((o) => CXP.norm(o.text) === target);
+    // 3) 文本匹配（支持多选分隔文本）
+    const fullTarget = CXP.norm(raw);
+    if (!fullTarget) return [];
+    const exact = opts.find((o) => CXP.norm(stripOptLetter(o.text)) === fullTarget);
     if (exact) return [exact];
-    const loose = opts.find((o) => {
-      const t = CXP.norm(o.text).replace(/^[a-h]/, '');
-      return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
-    });
-    return loose ? [loose] : [];
+
+    const parts = raw.split(/[|｜#＃、,，;；\n]+/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      const matched = [];
+      parts.forEach((part) => {
+        const hit = matchOptText(opts, part);
+        if (hit && matched.indexOf(hit) < 0) matched.push(hit);
+      });
+      if (matched.length) return matched;
+    }
+
+    const single = matchOptText(opts, raw);
+    return single ? [single] : [];
   };
 
   const answerQuiz = async (box) => {
@@ -1449,12 +1591,19 @@
     const question = CXP.text(titleEl) || CXP.text(box).slice(0, 200);
     const opts = readQuizOptions(box);
     const isMulti = CXP.qa('input[type=checkbox]', box).length > 0;
-    const type = isMulti ? '多选' : (/^[对错]|正确|错误/.test(opts.map((o) => o.text).join('')) && opts.length === 2 ? '判断' : '单选');
+    const isJudge = !isMulti && opts.length === 2 &&
+      opts.every((o) => /^(?:对|错|正确|错误|是|否|√|×|true|false)$/i.test(stripOptLetter(o.text).trim()));
+    const type = isMulti ? '多选' : (isJudge ? '判断' : '单选');
 
     CXP.log('视频弹窗题(' + type + ')：' + question.slice(0, 46) + (question.length > 46 ? '…' : ''));
 
     let answer = '';
-    const packed = { question: question, kind: type, options: opts.map((o) => o.letter + '. ' + o.text) };
+    const packed = {
+      question: question,
+      kind: type,
+      course: CXP.courseName ? CXP.courseName() : '',
+      options: opts.map((o) => o.letter + '. ' + o.text)
+    };
 
     const solved = await CXP.solver.solveSingle(packed);
     if (solved && solved.answer) {
@@ -1480,12 +1629,18 @@
     }
 
     const picked = pickByAnswer(opts, answer, type);
+    if (!picked.length) {
+      CXP.log('弹窗题答案「' + answer + '」无法匹配任何选项，已跳过并记入待补', 'warn');
+      await CXP.bank.markPending(question, opts.map((o) => o.letter + '. ' + o.text), type);
+      markSolved(box);
+      return false;
+    }
     picked.forEach(clickOption);
     await CXP.sleep(350);
     submitQuiz(box);
     markSolved(box);
     V.solved++;
-    CXP.log('弹窗题已提交：' + (picked.map((o) => o.letter).join('') || answer));
+    CXP.log('弹窗题已提交：' + picked.map((o) => o.letter).join(''));
 
     await CXP.sleep(1200);
     const v = V.el;
@@ -1538,6 +1693,7 @@
     v.__cxpBound = true;
 
     v.addEventListener('ratechange', () => {
+      if (!CXP.cfg || !CXP.cfg.enabled) return;
       // 只对任务点视频强制倍速；否则会改到页面上的课件/投屏播放器
       if (!canDrive()) return;
       const rate = Number(CXP.cfg.video.speed) || 1;
@@ -1546,6 +1702,7 @@
       }
     });
 
+    v.addEventListener('playing', () => { V.sawPlaying = true; });
     v.addEventListener('ended', () => onEnd(v));
 
     v.addEventListener('pause', () => {
@@ -1622,6 +1779,7 @@
   /* 供自检与排障使用 */
   V.isAuxFrame = isAuxFrame;
   V.canNavigate = canNavigate;
+  V.pickByAnswer = pickByAnswer;
 })();
 
 
@@ -1643,10 +1801,20 @@
     submitting: false,
     submitAttempts: 0,
     lastPassAt: 0,
+    lastAllDoneSig: '',
+    tried: new Set(),
+    triedRev: -1,
     total: 0,
     answered: 0,
     exam: false
   });
+
+  if (CXP.onCfgChange) {
+    CXP.onCfgChange(() => {
+      Q.tried.clear();
+      Q.lastAllDoneSig = '';
+    });
+  }
 
   const PASS_INTERVAL = 6000;   // 两次扫描的最小间隔
   const MAX_SUBMIT_ATTEMPTS = 3;
@@ -1661,7 +1829,7 @@
 
   const findQuestions = () => {
     for (let i = 0; i < Q_SELECTORS.length; i++) {
-      const list = CXP.qa(Q_SELECTORS[i]);
+      const list = CXP.qa(Q_SELECTORS[i]).filter((el) => !CXP.inPanel(el));
       if (list.length) return list;
     }
     return [];
@@ -1688,7 +1856,7 @@
       if (radios.length === 2 && /对|错|正确|错误/.test(txt)) return '判断';
       return '单选';
     }
-    if (CXP.qa('input[type=text], textarea', li).length) return '填空';
+    if (CXP.qa('input[type=text], textarea', li).length || blankInputs(li).length || richEditors(li).length) return '填空';
     return '未知';
   };
 
@@ -1696,8 +1864,10 @@
   const letterOf = (el, fallbackIndex) => {
     const fallback = String.fromCharCode(65 + fallbackIndex);
     if (!el) return fallback;
-    const marker = el.querySelector('.num_option, .circle, .opt-letter, .num, i, em, b');
-    const cands = [CXP.text(marker), CXP.text(el).slice(0, 4)];
+    const marker = el.querySelector('.num_option, .num_option_dx, .circle, .opt-letter, .num, i, em, b');
+    const dataAttr = (marker && marker.getAttribute && marker.getAttribute('data')) ||
+      (el.getAttribute && el.getAttribute('data')) || '';
+    const cands = [dataAttr, CXP.text(marker), CXP.text(el).slice(0, 4)];
     for (let i = 0; i < cands.length; i++) {
       const m = String(cands[i] || '').match(/^\s*([A-Ha-h])(?=[、.．)）:：\s]|$)/);
       if (m) return m[1].toUpperCase();
@@ -1706,7 +1876,7 @@
   };
 
   const fromInputs = (li) => {
-    const inputs = CXP.qa('input[type=radio], input[type=checkbox]', li).filter((i) => !i.disabled);
+    const inputs = CXP.qa('input[type=radio], input[type=checkbox]', li).filter((i) => !i.disabled && !CXP.inPanel(i));
     if (!inputs.length) return [];
     return inputs.map((input, i) => {
       const holder = input.closest('.answerBg') || input.closest('li') || input.closest('label') || input.parentElement;
@@ -1715,7 +1885,7 @@
   };
 
   const fromBlocks = (li, sel) => {
-    const nodes = CXP.qa(sel, li).filter((el) => CXP.isVisible(el) && CXP.text(el).length > 1);
+    const nodes = CXP.qa(sel, li).filter((el) => !CXP.inPanel(el) && CXP.isVisible(el) && CXP.text(el).length >= 1);
     if (nodes.length < 2) return [];
     return nodes.map((el, i) => ({
       input: el.querySelector('input[type=radio], input[type=checkbox]'),
@@ -1742,17 +1912,30 @@
     return [];
   };
 
+  const CHOSEN_CLS = /(^|\s)(active|on|selected|checked|cur|current|check_answer|check_answer_dx)(\s|$)/i;
+
   const isChosen = (opt) => {
     if (opt.input && opt.input.checked) return true;
     const el = opt.el;
     if (!el) return false;
+    if (CXP.attr(el, 'aria-checked') === 'true' || CXP.attr(el, 'aria-selected') === 'true') return true;
     const cls = String(el.className || '') + ' ' + String((el.parentElement && el.parentElement.className) || '');
-    return /(^|\s)(active|on|selected|checked|cur|current)(\s|$)/i.test(cls);
+    if (CHOSEN_CLS.test(cls)) return true;
+    // 学习通 mooc2 新皮肤把选中类 check_answer / check_answer_dx 加在子元素 .num_option 上
+    const inner = CXP.qa('.num_option, .num_option_dx, .choice, [class*="check_answer"], [aria-checked="true"], [aria-selected="true"]', el);
+    for (let i = 0; i < inner.length; i++) {
+      const node = inner[i];
+      if (CXP.attr(node, 'aria-checked') === 'true' || CXP.attr(node, 'aria-selected') === 'true') return true;
+      if (CHOSEN_CLS.test(String(node.className || ''))) return true;
+    }
+    return false;
   };
 
   const selectOption = (opt) => {
     if (isChosen(opt)) return true;
-    const targets = [opt.el, opt.input].filter(Boolean);
+    const targets = [];
+    if (opt.el) targets.push(opt.el);
+    if (opt.input && opt.input !== opt.el) targets.push(opt.input);
     for (let i = 0; i < targets.length; i++) {
       try { targets[i].click(); } catch (_) {}
       if (isChosen(opt)) return true;
@@ -1916,6 +2099,9 @@
         try { ok = doc.execCommand('insertText', false, value); } catch (_) {}
         if (!ok) body.textContent = value;
         body.dispatchEvent(new Event('input', { bubbles: true }));
+        body.dispatchEvent(new Event('change', { bubbles: true }));
+        try { body.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'a' })); } catch (_) {}
+        try { body.blur(); } catch (_) {}
         return String(body.textContent || '').trim().length > 0;
       } catch (_) {
         return false;
@@ -1998,16 +2184,37 @@
       return true;
     };
   /* ---------------- 答案映射 ---------------- */
-  const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE'];
-  const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE'];
+  const JUDGE_TRUE = ['对', '正确', '是', '√', 'T', 'TRUE', 'Y', 'YES', 'RIGHT'];
+  const JUDGE_FALSE = ['错', '错误', '否', '×', 'X', 'F', 'FALSE', 'N', 'NO', 'WRONG'];
+  const JUDGE_OPT_FALSE_RE = /不正确|不对|错误|错|否|×|\b(?:FALSE|WRONG|NO|F|X)\b/i;
+  const JUDGE_OPT_TRUE_RE = /正确|对|是|√|\b(?:TRUE|RIGHT|YES|T)\b/i;
 
   const stripLetter = (t) => String(t || '').replace(/^\s*[A-Ha-h]\s*[、.．)）:：]?\s*/, '');
+
+  const matchOneText = (opts, rawPart) => {
+    const target = CXP.norm(rawPart);
+    if (!target) return null;
+    let hit = opts.find((o) => CXP.norm(stripLetter(o.text)) === target);
+    if (!hit && target.length >= 2) {
+      hit = opts.find((o) => {
+        const t = CXP.norm(stripLetter(o.text));
+        return t && t.length >= 2 && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+      });
+    }
+    if (!hit && target.length >= 2) {
+      hit = opts.find((o) => {
+        const t = CXP.norm(o.text);
+        return t && t.length >= 2 && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+      });
+    }
+    return hit || null;
+  };
 
   const mapAnswer = (opts, answer, type) => {
     const raw = String(answer == null ? '' : answer).trim();
     if (!raw || !opts || !opts.length) return [];
 
-    const compact = raw.toUpperCase().replace(/[\s,，、;；]+/g, '');
+    const compact = raw.toUpperCase().replace(/[\s,，、;；|｜]+/g, '');
 
     if (/^[A-H]{1,8}$/.test(compact)) {
       const byLetter = compact.split('').map((ch) => opts.find((o) => o.letter === ch)).filter(Boolean);
@@ -2019,31 +2226,35 @@
     const up = raw.toUpperCase();
     if (type === '判断' || JUDGE_TRUE.indexOf(up) >= 0 || JUDGE_FALSE.indexOf(up) >= 0) {
       const wantTrue = JUDGE_TRUE.indexOf(up) >= 0;
-      const pool = wantTrue ? JUDGE_TRUE : JUDGE_FALSE;
       const hit = opts.find((o) => {
-        const t = o.text.toUpperCase();
-        return pool.some((w) => t.indexOf(w) >= 0);
+        const clean = stripLetter(o.text).trim();
+        if (JUDGE_OPT_FALSE_RE.test(clean)) return !wantTrue;
+        if (JUDGE_OPT_TRUE_RE.test(clean)) return wantTrue;
+        return false;
       });
       if (hit) return [hit];
       return opts.length ? [opts[wantTrue ? 0 : Math.min(1, opts.length - 1)]] : [];
     }
 
-    const target = CXP.norm(raw);
-    if (!target) return [];
-    let hit = opts.find((o) => CXP.norm(stripLetter(o.text)) === target);
-    if (!hit) {
-      hit = opts.find((o) => {
-        const t = CXP.norm(stripLetter(o.text));
-        return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
+    // 优先整串精确匹配单个选项（防止含顿号的单个选项被拆分）
+    const fullTarget = CXP.norm(raw);
+    if (!fullTarget) return [];
+    const exactSingle = opts.find((o) => CXP.norm(stripLetter(o.text)) === fullTarget);
+    if (exactSingle) return [exactSingle];
+
+    // 多选或分隔文本答案（如 "HTTP、FTP、SMTP" / "封装|继承|多态"）逐项匹配
+    const parts = raw.split(/[|｜#＃、,，;；\n]+/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      const matched = [];
+      parts.forEach((part) => {
+        const hit = matchOneText(opts, part);
+        if (hit && matched.indexOf(hit) < 0) matched.push(hit);
       });
+      if (matched.length) return matched;
     }
-    if (!hit) {
-      hit = opts.find((o) => {
-        const t = CXP.norm(o.text);
-        return t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0);
-      });
-    }
-    return hit ? [hit] : [];
+
+    const single = matchOneText(opts, raw);
+    return single ? [single] : [];
   };
 
   /* ---------------- 解析与应用 ---------------- */
@@ -2058,6 +2269,7 @@
 
     const type = readType(li, rawTitle);
     const opts = readOptions(li);
+    const root = resolveRoot(li);
 
     return {
       li: li,
@@ -2065,7 +2277,7 @@
       type: type,
       opts: opts,
       optTexts: opts.map((o) => o.letter + '. ' + o.text),
-      hasBlank: blankInputs(li).length > 0
+      hasBlank: blankInputs(root).length > 0 || richEditors(root).length > 0
     };
   };
 
@@ -2106,16 +2318,17 @@
     const blocks = readOptions(li);
     if (blocks.length) return blocks.some(isChosen);
 
-    const blanks = blankInputs(resolveRoot(li));
-    if (blanks.length) return blanks.every((el) => readBlank(el).trim().length > 0);
-
-    const rich = richEditors(resolveRoot(li));
-    if (rich.length) {
-      return rich.every((frame) => {
-        try { return String(frame.contentDocument.body.textContent || '').trim().length > 0; }
-        catch (_) { return false; }
-      });
-    }
+    const root = resolveRoot(li);
+    const blanks = blankInputs(root);
+    const rich = richEditors(root);
+    const blanksOk = blanks.length > 0 && blanks.every((el) => readBlank(el).trim().length > 0);
+    const richOk = rich.length > 0 && rich.every((frame) => {
+      try { return String(frame.contentDocument.body.textContent || '').trim().length > 0; }
+      catch (_) { return false; }
+    });
+    if (blanks.length && rich.length) return blanksOk || richOk;
+    if (blanks.length) return blanksOk;
+    if (rich.length) return richOk;
 
     return false;
   };
@@ -2137,15 +2350,17 @@
 
   /* ---------------- 提交 ---------------- */
   const SUBMIT_SELECTORS = [
-    '#tempsave',
     '#submitBtn',
     '.submitBtn',
     '.btnSubmit',
     '.completeBtn',
+    '.Btn_blue_1',
     '.Btn_blue',
     '.tiJiao',
     '#submit',
-    'a[onclick*="saveWork"]',
+    'a[onclick*="btnBlueSubmit"]',
+    'a[onclick*="submitWork"]',
+    'a[onclick*="subWork"]',
     'a[onclick*="submit"]',
     'input[value*="提交"]',
     'input[value*="交卷"]',
@@ -2153,13 +2368,22 @@
   ];
 
   const SUBMIT_TEXT = /^(提交|提交作业|提交答案|保存并提交|交卷|确认提交|立即提交|提交试卷)$/;
+  const NON_SUBMIT_TEXT = /(暂时保存|保存草稿|暂存|取消|返回|重做|查看|上一题|下一题)/;
 
   const findSubmitButton = () => {
-    const bySel = CXP.pickVisible(SUBMIT_SELECTORS);
-    if (bySel) return bySel;
+    for (let i = 0; i < SUBMIT_SELECTORS.length; i++) {
+      const list = CXP.qa(SUBMIT_SELECTORS[i]);
+      for (let j = 0; j < list.length; j++) {
+        const el = list[j];
+        if (CXP.inPanel(el) || !CXP.isVisible(el)) continue;
+        const txt = CXP.btnText(el);
+        if (txt && NON_SUBMIT_TEXT.test(txt)) continue;
+        return el;
+      }
+    }
 
-    const byText = CXP.qa('a, button, input[type=button], div, span').filter(
-      (el) => CXP.isVisible(el) && SUBMIT_TEXT.test(CXP.text(el))
+    const byText = CXP.qa('a, button, input[type=button], input[type=submit], div, span').filter(
+      (el) => !CXP.inPanel(el) && CXP.isVisible(el) && el.children.length <= 2 && SUBMIT_TEXT.test(CXP.btnText(el))
     );
     return byText[0] || null;
   };
@@ -2318,13 +2542,51 @@
 
     Q.running = true;
     try {
+      const rev = CXP.bank ? CXP.bank.revision : 0;
+      if (Q.triedRev !== rev) {
+        Q.tried.clear();
+        Q.triedRev = rev;
+      }
+
       const before = Q.progress();
       Q.total = before.total;
       Q.answered = before.answered;
 
+      const buildPending = (unansweredNums) => unansweredNums.map((n) => {
+        const li = list[n - 1];
+        const title = li ? CXP.cleanTitle(readTitle(li)) : '';
+        return { i: n, title: (title || '第 ' + n + ' 题').slice(0, 60) };
+      });
+
       if (!before.unanswered.length) {
-        CXP.log('全部 ' + before.total + ' 题已作答，检查提交');
-        await planSubmit(exam, before, []);
+        const doneSig = before.answered + '/' + before.total + '|' + (exam ? 1 : 0) + '|' + Q.submitAttempts;
+        if (Q.lastAllDoneSig !== doneSig) {
+          Q.lastAllDoneSig = doneSig;
+          CXP.log('全部 ' + before.total + ' 题已作答，检查提交');
+          await planSubmit(exam, before, []);
+        }
+        return;
+      }
+      Q.lastAllDoneSig = '';
+
+      const todoRaw = before.unanswered
+        .map((n) => ({ li: list[n - 1], number: n }))
+        .filter((x) => x.li);
+      const parsedAll = todoRaw.map((x) => Object.assign(Q.parse(x.li), { number: x.number }));
+      const toSolve = parsedAll.filter((p) => {
+        if (!p.title) return false;
+        const tkey = p.number + '|' + CXP.norm(p.title);
+        return !Q.tried.has(tkey);
+      });
+
+      if (!toSolve.length) {
+        if (exam) {
+          CXP.toTop({
+            type: 'status',
+            key: 'exam',
+            value: { total: before.total, answered: before.answered, pending: buildPending(before.unanswered).slice(0, 40) }
+          });
+        }
         return;
       }
 
@@ -2333,12 +2595,10 @@
           (before.answered ? '（已有 ' + before.answered + ' 题作答）' : '') + '，开始求解');
         Q.announced = true;
       } else {
-        CXP.log('继续处理剩余 ' + before.unanswered.length + ' 题');
+        CXP.log('继续处理剩余 ' + toSolve.length + ' 题');
       }
 
-      const todo = before.unanswered.map((n) => list[n - 1]).filter(Boolean);
-      const parsed = todo.map(Q.parse).filter((p) => p.title);
-      const items = parsed.map((p, i) => ({
+      const items = toSolve.map((p, i) => ({
         idx: i,
         question: p.title,
         kind: p.type,
@@ -2346,23 +2606,23 @@
       }));
 
       const answers = await CXP.solver.solveMany(items);
-      const pending = [];
 
-      for (let i = 0; i < parsed.length; i++) {
-        const p = parsed[i];
+      for (let i = 0; i < toSolve.length; i++) {
+        const p = toSolve[i];
         const a = answers.get(i);
-        const number = before.unanswered[i] || (i + 1);
+        const number = p.number;
+        const tkey = number + '|' + CXP.norm(p.title);
 
         if (!a || !a.answer) {
           CXP.log('[' + number + '] 三通道均未解出：' + p.title.slice(0, 30), 'warn');
-          pending.push({ i: number, title: p.title.slice(0, 60) });
+          Q.tried.add(tkey);
           await CXP.bank.markPending(p.title, p.optTexts, p.type);
           continue;
         }
 
         if (p.type === '简答') {
           CXP.log('[' + number + '] 简答已取到参考文本，需人工确认：' + p.title.slice(0, 24), 'warn');
-          pending.push({ i: number, title: p.title.slice(0, 60) });
+          Q.tried.add(tkey);
           continue;
         }
 
@@ -2373,7 +2633,7 @@
           CXP.log('[' + a.source + '] ' + p.title.slice(0, 24) + '… → ' + a.answer);
         } else {
           CXP.log('[' + number + '] 答案写入失败：' + a.answer, 'warn');
-          pending.push({ i: number, title: p.title.slice(0, 60) });
+          Q.tried.add(tkey);
         }
         await CXP.sleep(150);
       }
@@ -2383,7 +2643,7 @@
       Q.answered = after.answered;
       CXP.log('本轮结束：' + after.answered + '/' + after.total + ' · ' + CXP.solver.summary());
 
-      await planSubmit(exam, after, pending);
+      await planSubmit(exam, after, buildPending(after.unanswered));
     } finally {
       Q.running = false;
     }
@@ -2393,14 +2653,18 @@
     Q.submitted = false;
     Q.submitAttempts = 0;
     Q.lastPassAt = 0;
+    Q.lastAllDoneSig = '';
     Q.announced = false;
+    Q.tried.clear();
+    if (CXP.solver && CXP.solver.clearCache) CXP.solver.clearCache();
     Q.tick();
   };
 
   /* ---------------- 复核定位 / 标黄 ---------------- */
   Q.scrollTo = (idx) => {
     const list = findQuestions();
-    const li = list[Number(idx) - 1] || list[Number(idx)];
+    const n = Number(idx);
+    const li = n >= 1 ? list[n - 1] : list[0];
     if (!li) return false;
     try { li.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
     catch (_) { try { li.scrollIntoView(); } catch (_) {} }
@@ -2465,9 +2729,10 @@
 
   const LIST_SELECTORS = '.questionLi, .TiMu, .mark_item, .queDetail, .subject_describe';
 
-  const ANSWER_RE = /正确答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}|对|错|正确|错误|√|×|true|false)/g;
+  const ANSWER_CHOICE_RE = /正确答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}(?![A-Za-z0-9_])|对|错|正确|错误|√|×|true|false)(?![A-Za-z0-9_])/i;
+  const ANSWER_TEXT_RE = /正确答案\s*[:：]\s*([^\n]+?)(?=\s*(?:我的答案|答案解析|解析|本题得分|得分|批语|评语|教师评语|学生答案)|$)/;
 
-  const MY_ANSWER_RE = /我的答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}|对|错|正确|错误|√|×)/;
+  const MY_ANSWER_RE = /我的答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}(?![A-Za-z0-9_])|对|错|正确|错误|√|×|true|false)(?![A-Za-z0-9_])/i;
 
   const KEY_BATCH = 'cx_batch';
   const KEY_TODO = 'cx_todo';
@@ -2477,9 +2742,19 @@
     if (!v) return '';
     const letters = v.toUpperCase().replace(/[\s,，、;；]+/g, '');
     if (/^[A-H]{1,8}$/.test(letters)) return letters;
-    if (/(正确|对|√|TRUE)/i.test(v)) return '对';
-    if (/(错误|错|×|FALSE)/i.test(v)) return '错';
+    if (/^(?:正确|对|√|TRUE)$/i.test(v)) return '对';
+    if (/^(?:错误|错|×|FALSE)$/i.test(v)) return '错';
     return v;
+  };
+
+  const extractBlankAnswer = (raw) => {
+    let s = String(raw || '').trim();
+    if (!s || s.length > 200) return '';
+    // 多空格式：(1) 原子性 (2) 一致性 或 第一空：80 第二空：443 → 原子性|一致性
+    const marked = s.split(/(?:第[一二三四五六七八九十\d]+空\s*[:：]?|\(\d+\)\s*|（\d+）\s*)/).map((x) => x.trim()).filter(Boolean);
+    if (marked.length > 1) return marked.join('|');
+    s = s.replace(/^(?:第[一二三四五六七八九十\d]+空\s*[:：]?|\(\d+\)\s*|（\d+）\s*)/, '').trim();
+    return s;
   };
 
   const inferType = (rawTitle) => {
@@ -2508,10 +2783,12 @@
   /* ---------------- 待办（未批改页面） ---------------- */
   const todo = (C.todo = {
     list: [],
+    loaded: false,
 
     async load() {
       const s = await CXP.store.get(KEY_TODO);
       this.list = Array.isArray(s) ? s : [];
+      this.loaded = true;
       return this.list;
     },
 
@@ -2520,6 +2797,7 @@
     },
 
     async add(url, info) {
+      await this.load();
       const key = pageKey(url);
       if (!key) return false;
       const exist = this.list.find((t) => t.key === key);
@@ -2542,6 +2820,7 @@
     },
 
     async remove(url) {
+      await this.load();
       const key = pageKey(url);
       const before = this.list.length;
       this.list = this.list.filter((t) => t.key !== key);
@@ -2551,16 +2830,15 @@
 
     async clear() {
       this.list = [];
+      this.loaded = true;
       await this.save();
       CXP.log('待办已清空');
     }
   });
 
   /* ---------------- 单页抽取 ---------------- */
-  C.extract = () => {
-    const nodes = CXP.qa(LIST_SELECTORS);
-    const out = [];
-    const seen = new Set();
+  const extractFromDoc = (doc, seen, out) => {
+    const nodes = CXP.qa(LIST_SELECTORS, doc).filter((el) => !CXP.inPanel(el));
 
     nodes.forEach((li) => {
       const titleEl = CXP.q('.Zy_TItle, .mark_name, .timu, h3', li);
@@ -2569,12 +2847,21 @@
       if (!title || title.length < 4) return;
 
       const body = CXP.text(li);
+      const type = inferType(raw);
 
-      ANSWER_RE.lastIndex = 0;
-      const m = ANSWER_RE.exec(body);
-      if (!m) return;
-
-      const answer = normalizeAnswer(m[1]);
+      let answer = '';
+      const mc = body.match(ANSWER_CHOICE_RE);
+      if (mc && type !== '填空' && type !== '简答') {
+        answer = normalizeAnswer(mc[1]);
+      } else {
+        const mt = body.match(ANSWER_TEXT_RE);
+        if (mt && mt[1]) {
+          const cleaned = extractBlankAnswer(mt[1]);
+          answer = (type === '填空' || type === '简答') ? cleaned : normalizeAnswer(cleaned);
+        } else if (mc) {
+          answer = normalizeAnswer(mc[1]);
+        }
+      }
       if (!answer) return;
 
       const key = CXP.norm(title);
@@ -2586,11 +2873,29 @@
       out.push({
         q: title,
         answer: answer,
-        type: inferType(raw),
+        type: type,
         mine: my ? normalizeAnswer(my[1]) : ''
       });
     });
+  };
 
+  C.extract = (rootDoc, opts) => {
+    const out = [];
+    const seen = new Set();
+    const shallow = !!(opts && opts.shallow);
+    const walk = (doc, depth) => {
+      if (!doc || depth > 3) return;
+      extractFromDoc(doc, seen, out);
+      if (shallow || out.length) return;
+      const frames = CXP.qa('iframe', doc);
+      for (let i = 0; i < frames.length; i++) {
+        try {
+          const childDoc = frames[i].contentDocument;
+          if (childDoc && childDoc !== doc) walk(childDoc, depth + 1);
+        } catch (_) {}
+      }
+    };
+    walk(rootDoc || document, 0);
     return out;
   };
 
@@ -2598,20 +2903,30 @@
 
   /**
    * 采集并入库
-   * @param {{silent?:boolean}} [opts] silent=true 时不打「没有答案」的告警（批量模式自己汇总）
+   * @param {{silent?:boolean, fromBroadcast?:boolean}} [opts] silent=true 时不打「没有答案」的告警（批量模式自己汇总）
    * @returns {Promise<number>} 入库条数
    */
   C.run = async (opts) => {
     const silent = !!(opts && opts.silent);
-    const items = C.extract();
+    const fromBroadcast = !!(opts && opts.fromBroadcast);
+    const items = C.extract(document, { shallow: fromBroadcast });
 
     if (!items.length) {
       if (looksLikeWorkPage()) {
         await todo.add(location.href, { title: document.title, course: CXP.courseName() });
-      } else if (!silent) {
-        CXP.log('本页不是作业/测验页，也没有「正确答案」可采', 'warn');
+        if (!silent) CXP.log('本页未识别到「正确答案」，跳过（未批改页面已记入待办）', 'warn');
+        return 0;
       }
-      if (!silent) CXP.log('本页未识别到「正确答案」，跳过（未批改页面已记入待办）', 'warn');
+      if (fromBroadcast) {
+        if (window.top === window && !CXP.qa('iframe').length && !silent) {
+          CXP.log('本页不是作业/测验页，也没有「正确答案」可采', 'warn');
+        }
+        return 0;
+      }
+      if (!silent) {
+        CXP.log('本页不是作业/测验页，也没有「正确答案」可采', 'warn');
+        CXP.log('本页未识别到「正确答案」，跳过（未批改页面已记入待办）', 'warn');
+      }
       return 0;
     }
 
@@ -2621,7 +2936,7 @@
 
     for (let i = 0; i < items.length; i++) {
       const r = await CXP.bank.record(items[i].q, items[i].answer, items[i].type, course, { force: true, source: 'collect' });
-      if (r === 'conflict') conflicted++;
+      if (r === 'updated') conflicted++;
       changed++;
     }
 
@@ -2819,6 +3134,7 @@
     pending: null,     // { reason, attempts, nextAt }
     running: false,
     gaveUpAt: 0,       // 放弃时间：短时间内别再来一轮
+    lastSwitchAt: 0,   // 上次成功切章时间（配合 nav.delayMs 控制最小间隔）
     history: [],       // 最近一小时的切换时间戳
     count: 0,
     startedAt: Date.now()   // 进入页面的时间：任务点完成判定要等几秒再动手
@@ -2855,42 +3171,50 @@
   };
 
   const textTargets = () => CXP.qa('a, button, div, span, li, input[type=button]')
-    .filter((el) => CXP.isVisible(el) && el.children.length <= 2);
+    .filter((el) => !CXP.inPanel(el) && CXP.isVisible(el) && el.children.length <= 2);
 
   /* ---------------- 找入口 ---------------- */
   N.findNext = () => {
     for (let i = 0; i < NEXT_SELECTORS.length; i++) {
       const list = CXP.qa(NEXT_SELECTORS[i]);
       for (let j = 0; j < list.length; j++) {
-        if (CXP.isVisible(list[j])) return list[j];
+        if (!CXP.inPanel(list[j]) && CXP.isVisible(list[j])) return list[j];
       }
     }
 
-    const byText = textTargets().filter((el) => NEXT_TEXT.test(CXP.text(el)));
+    const byText = textTargets().filter((el) => NEXT_TEXT.test(CXP.btnText(el)));
     if (byText.length) return byText[0];
 
     return N.nextFromCatalog();
   };
 
-  /** 目录兜底：当前激活节点的下一个可点节点（跳过章节标题行的容器） */
+  /** 目录兜底：按文档顺序找当前激活节点之后的下一个可点节点（支持跨章组与 mooc2 onclick 节点） */
   N.nextFromCatalog = () => {
     const active = CXP.q('.posCatalog_select .posCatalog_active') ||
       CXP.q('.posCatalog_active') ||
       CXP.q('.catalog_points_blue') ||
       CXP.q('.posCatalog_select.active');
+    if (!active) return null;
 
-    const anchor = active || CXP.q('.posCatalog_select:last-of-type');
-    if (!anchor) return null;
+    const activeRow = active.closest('.posCatalog_select, .catalog_sbar, .cells, .ncells, li') || active;
+    const allRows = CXP.qa('.posCatalog_select, .catalog_sbar, .cells, .ncells').filter((el) => !CXP.inPanel(el));
+    const idx = allRows.indexOf(activeRow);
 
-    let item = active
-      ? (active.closest('.posCatalog_select') || active.closest('li') || active)
-      : null;
-    if (!item) return null;
+    if (idx >= 0) {
+      for (let i = idx + 1; i < allRows.length; i++) {
+        const row = allRows[i];
+        if (!CXP.isVisible(row)) continue;
+        const clickable = row.querySelector('a[href], .posCatalog_name, [onclick]');
+        if (clickable && CXP.isVisible(clickable)) return clickable;
+        return row;
+      }
+    }
 
+    let item = activeRow;
     for (let step = 0; step < 30 && item; step++) {
       item = item.nextElementSibling;
       if (!item || !CXP.isVisible(item)) continue;
-      const link = item.querySelector('a[href]');
+      const link = item.querySelector('a[href], .posCatalog_name, [onclick]');
       if (link && CXP.isVisible(link)) return link;
     }
     return null;
@@ -2899,8 +3223,9 @@
   /* ---------------- 遮罩清理 ---------------- */
   N.clearBlockers = () => {
     const cands = CXP.qa('a, button, span, div, input[type=button]').filter((el) => {
+      if (CXP.inPanel(el)) return false;
       if (!CXP.isVisible(el)) return false;
-      if (!DISMISS_TEXT.test(CXP.text(el))) return false;
+      if (!DISMISS_TEXT.test(CXP.btnText(el))) return false;
       return !!el.closest(MODAL);
     });
     if (!cands.length) return 0;
@@ -2915,11 +3240,13 @@
   const snapshot = () => {
     const active = CXP.q('.posCatalog_active') || CXP.q('.catalog_points_blue');
     const title = CXP.q('#curChapterName, .chapterName, .curChapter, .chapter_title');
+    const frame = CXP.q('iframe#iframe, iframe[src*="knowledge/cards"]');
     const video = CXP.video && CXP.video.el;
     return [
       location.href,
       CXP.text(active),
       CXP.text(title),
+      (frame && CXP.attr(frame, 'src')) || '',
       (video && (video.currentSrc || video.src)) || ''
     ].join('|');
   };
@@ -2955,7 +3282,10 @@
       CXP.log('自动下一节刚刚连续失败，5 分钟内不再自动尝试');
       return false;
     }
-    N.pending = { reason: reason || '', attempts: 0, nextAt: Date.now() };
+    const delay = Math.max(0, Number(CXP.cfg && CXP.cfg.nav && CXP.cfg.nav.delayMs) || 0);
+    const now = Date.now();
+    const nextAt = N.lastSwitchAt ? Math.max(now, N.lastSwitchAt + delay) : now;
+    N.pending = { reason: reason || '', attempts: 0, nextAt: nextAt };
     return true;
   };
 
@@ -2988,10 +3318,13 @@
     // 不做 scrollIntoView：它会把页面滚到"下一节"按钮处，看起来就是界面乱跳。
     // DOM 元素的 click() 不要求可见，直接点即可。
     try { el.click(); } catch (_) {}
-    N.history.push(Date.now());
 
     const changed = await waitChanged(before, 4500);
-    if (!changed) {
+    if (changed) {
+      const ts = Date.now();
+      N.history.push(ts);
+      N.lastSwitchAt = ts;
+    } else {
       CXP.log('点击后页面没有变化：可能是 iframe、章节锁定或有弹窗拦着', 'warn');
     }
     return changed;
@@ -3001,16 +3334,32 @@
   /* ---------------- 任务点完成即切下一节（覆盖视频/文档/PPT/测验所有类型）----------------
      原先只有"视频播完"一个触发源，PPT 与文档类任务点永远推不动。 */
   const DONE_MARK = '任务点已完成';
+  const UNDONE_MARK = /任务点未完成|未完成任务点/;
 
   N.doneFiredFor = '';
 
+  const blockIsDone = (b) => {
+    if (!b) return false;
+    if (b.classList && b.classList.contains('ans-job-finished')) return true;
+    if (CXP.q('.ans-job-finished, [aria-label*="任务点已完成"], [title*="任务点已完成"]', b)) return true;
+    const text = CXP.text(b);
+    return text.indexOf(DONE_MARK) >= 0 && !UNDONE_MARK.test(text);
+  };
+
   N.allTasksDone = () => {
-    const blocks = CXP.qa('.ans-attach-ct, .ans-job');
+    const blocks = CXP.qa('.ans-attach-ct, .ans-job').filter((el) => !CXP.inPanel(el));
     if (blocks.length) {
-      return blocks.every((b) => CXP.text(b).indexOf(DONE_MARK) >= 0);
+      const taskBlocks = blocks.filter((b) =>
+        (b.classList && b.classList.contains('ans-job-finished')) ||
+        !!CXP.q('.ans-job-icon, .ans-job-finished, [aria-label*="任务点"], [title*="任务点"]', b) ||
+        /任务点/.test(CXP.text(b))
+      );
+      const target = taskBlocks.length ? taskBlocks : blocks;
+      return target.every(blockIsDone);
     }
-    // 没有任务点容器时，退化看页面文案（单任务点章节常见）
-    return CXP.text(document.body).indexOf(DONE_MARK) >= 0;
+    // 没有任务点容器时，退化看页面文案（单任务点章节常见；含"未完成"则不判完成）
+    const bodyText = CXP.text(document.body);
+    return bodyText.indexOf(DONE_MARK) >= 0 && !UNDONE_MARK.test(bodyText);
   };
 
   N.watchDone = () => {
@@ -3021,13 +3370,18 @@
       return;
     }
 
-    const key = location.href;
+    const key = snapshot();
     if (N.doneFiredFor === key) return;
     if (Date.now() - N.startedAt < 4000) return;   // 刚进页面先等 4 秒，避免瞬间连跳
 
     N.doneFiredFor = key;
     CXP.log('本页任务点已全部完成，准备切下一节');
-    N.goNext('task-done');
+    if (window.top === window) {
+      N.goNext('task-done', { task: true });
+    } else {
+      // knowledge/cards 子 iframe 里没有切章按钮，必须上报给顶层学习页执行
+      CXP.toTop({ type: 'cmd', cmd: 'next', reason: 'task-done', task: true });
+    }
   };
 
   N.tick = async () => {
@@ -3105,7 +3459,8 @@
     try {
       const host = location.host || '';
       const path = location.pathname || '';
-      return /pan-yz|m-screen/i.test(host) || /m-screen/i.test(path);
+      return /pan-yz|m-screen/i.test(host) ||
+        /m-screen|ananas\/modules\/(?:pdf|ppt|doc|document|office)/i.test(path);
     } catch (_) {
       return false;
     }
@@ -3164,7 +3519,7 @@
     roots.forEach((root) => {
       CXP.qa('a, button, [role=button], [onclick]', root).forEach((el) => candidates.add(el));
     });
-    return Array.from(candidates).filter((el) => !el.disabled &&
+    return Array.from(candidates).filter((el) => !CXP.inPanel(el) && !el.disabled &&
       CXP.attr(el, 'aria-disabled') !== 'true' && pageLabel(el) && CXP.isVisible(el));
   };
 
@@ -3184,15 +3539,14 @@
     const roots = readerRoots(inViewer, inViewer ? [] : docFrames());
     if (!roots.size) return;
 
-    const [box] = scrollables(roots, inViewer);
+    const boxes = scrollables(roots, inViewer);
+    const box = boxes.find((b) => b.scrollTop < (b.scrollHeight - b.clientHeight) - 4);
     if (box) {
       const max = box.scrollHeight - box.clientHeight;
-      if (box.scrollTop < max - 4) {
-        const step = Number(CXP.cfg.reader.scrollStep);
-        box.scrollTop = Math.min(max, box.scrollTop + (Number.isFinite(step) && step > 0 ? step : 240));
-        R.atBottom = false;
-        return;
-      }
+      const step = Number(CXP.cfg.reader.scrollStep);
+      box.scrollTop = Math.min(max, box.scrollTop + (Number.isFinite(step) && step > 0 ? step : 240));
+      R.atBottom = false;
+      return;
     }
     // 没有可滚容器（或已滚到底）→ 进入翻页分支
     R.atBottom = true;
@@ -3519,6 +3873,7 @@
 
     const fresh = CXP.ensureFresh();
     if (fresh.stale) showStale(fresh.reason);
+    else if (CXP.health && CXP.health.stale) showStale(CXP.health.reason);
     else if (P.staleShown) hideStale();
   };
 
@@ -3571,6 +3926,7 @@
     P.root = root;
     P.logEl = root.querySelector('.cxp-log');
     P.statusEl = root.querySelector('.cxp-status');
+    Object.assign(P.remote, CXP.status || {});
 
     renderChips();
     refreshStatus();
@@ -3582,7 +3938,15 @@
 
     const speed = root.querySelector('.cxp-speed input');
     const speedVal = root.querySelector('.cxp-speed b');
-    speed.value = String(CXP.cfg.video.speed);
+    const syncControls = () => {
+      renderChips();
+      const sp = Number((CXP.cfg && CXP.cfg.video && CXP.cfg.video.speed) || 1.5);
+      speed.value = String(sp);
+      speedVal.textContent = sp.toFixed(2).replace(/\.?0+$/, '') + 'x';
+    };
+    syncControls();
+    if (CXP.onCfgChange) CXP.onCfgChange(syncControls);
+
     speed.addEventListener('input', async () => {
       const v = Number(speed.value);
       speedVal.textContent = v.toFixed(2).replace(/\.?0+$/, '') + 'x';
@@ -3611,10 +3975,10 @@
       CXP.log('已广播「立即提交」到所有 frame');
     });
 
-    root.querySelector('#cxp-collect').addEventListener('click', async () => {
+    root.querySelector('#cxp-collect').addEventListener('click', () => {
       if (!CXP.collector) return CXP.log('采集模块未加载', 'warn');
-      const n = await CXP.collector.run();
-      if (n) CXP.log('已抓取 ' + n + ' 题，可在设置页按课程导出');
+      CXP.log('已向本页及子框架发出「抓答案」指令…');
+      CXP.broadcast({ type: 'cmd', cmd: 'collect' });
     });
 
     root.querySelector('#cxp-batch').addEventListener('click', async () => {
@@ -3628,8 +3992,7 @@
     root.querySelector('#cxp-scan').addEventListener('click', () => {
       if (!CXP.reader || !CXP.reader.scan) return CXP.log('扫描模块未加载', 'warn');
       CXP.log('开始扫描本页结构（含子框架）…');
-      try { CXP.reader.scan(); } catch (e) { CXP.log('扫描失败：' + e.message, 'error'); }
-      try { if (CXP.broadcast) CXP.broadcast({ type: 'cmd', cmd: 'scan' }); } catch (_) {}
+      try { if (CXP.broadcast) CXP.broadcast({ type: 'cmd', cmd: 'scan' }); } catch (e) { CXP.log('扫描失败：' + e.message, 'error'); }
     });
 
     /* 拖动 */
@@ -3792,30 +4155,37 @@
     if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
     if (d.cmd === 'solve' && CXP.quiz) CXP.quiz.runNow();
     if (d.cmd === 'submit' && CXP.quiz) CXP.quiz.submitNow();
+    if (d.cmd === 'collect' && CXP.collector) {
+      const p = CXP.collector.run({ fromBroadcast: true });
+      if (p && typeof p.catch === 'function') p.catch((e) => CXP.log('采集异常：' + e.message, 'error'));
+    }
     if (d.cmd === 'scan' && CXP.reader) { try { CXP.reader.scan(); } catch (_) {} }
   });
 
-  /* 来自设置页的指令（批量采集 / 立即答题） */
+  /* 来自设置页的指令（只在顶层响应，避免多 iframe 竞态抢答） */
   try {
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         if (!msg || !msg.type) return;
-        if (!CXP.collector) return;
+        if (window.top !== window) return;
 
         if (msg.type === 'cx_batch_start') {
+          if (!CXP.collector) { respond({ ok: false, error: '采集模块未加载' }); return true; }
           CXP.collector.batch.start().then((n) => respond({ ok: n > 0, n: n })).catch((e) => respond({ ok: false, error: e.message }));
           return true;
         }
         if (msg.type === 'cx_batch_stop') {
+          if (!CXP.collector) { respond({ ok: false, error: '采集模块未加载' }); return true; }
           CXP.collector.batch.stop().then(() => respond({ ok: true })).catch(() => respond({ ok: false }));
           return true;
         }
         if (msg.type === 'cx_quiz_run') {
-          if (CXP.quiz) CXP.quiz.runNow();
+          CXP.broadcast({ type: 'cmd', cmd: 'solve' });
           respond({ ok: true });
           return true;
         }
         if (msg.type === 'cx_todo_retry') {
+          if (!CXP.collector) { respond({ ok: false, error: '采集模块未加载' }); return true; }
           CXP.collector.batch.retryTodo()
             .then((n) => respond({ ok: n > 0, n: n }))
             .catch((e) => respond({ ok: false, error: e.message }));

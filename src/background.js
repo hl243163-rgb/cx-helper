@@ -34,7 +34,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'cx_ping') {
-    sendResponse({ ok: true, version: '1.1.0' });
+    const ver = (() => { try { return chrome.runtime.getManifest().version; } catch (_) { return '1.5.3'; } })();
+    sendResponse({ ok: true, version: ver });
     return true;
   }
 });
@@ -55,7 +56,7 @@ const permitted = async (url) => {
   try { return await chrome.permissions.contains({ origins: [pattern] }); } catch (_) { return false; }
 };
 
-/** 带超时 + 429/5xx 重试的 fetch */
+/** 带超时（覆盖响应体读取） + 429/5xx 重试的 fetch */
 const fetchWithRetry = async (url, options, timeoutMs, retries) => {
   const max = retries == null ? 1 : retries;
   let lastErr = null;
@@ -65,12 +66,13 @@ const fetchWithRetry = async (url, options, timeoutMs, retries) => {
     const timer = setTimeout(() => controller.abort(), timeoutMs || 30000);
     try {
       const res = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+      const text = await res.text();
       if (res.status === 429 || res.status >= 500) {
         lastErr = new Error('HTTP ' + res.status);
         if (attempt < max) { clearTimeout(timer); await new Promise((r) => setTimeout(r, 900)); continue; }
-        return { res: res };
+        return { status: res.status, ok: res.ok, text: text };
       }
-      return { res: res };
+      return { status: res.status, ok: res.ok, text: text };
     } catch (e) {
       lastErr = e;
       if (attempt >= max) return { error: (e && e.name === 'AbortError') ? '请求超时' : ((e && e.message) || String(e)) };
@@ -129,8 +131,8 @@ const resolveAi = (ai) => {
   const preset = PRESETS[ai.provider] || {};
   return {
     provider: ai.provider || 'custom',
-    baseUrl: String(ai.baseUrl || preset.baseUrl || '').replace(/\/+$/, ''),
-    model: ai.model || preset.model || 'deepseek-chat',
+    baseUrl: String(ai.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, ''),
+    model: String(ai.model || preset.model || 'deepseek-chat').trim(),
     key: String(ai.apiKey || '').trim(),
     temperature: Number(ai.temperature) || 0,
     timeout: Number(ai.timeoutMs) || 30000,
@@ -138,31 +140,74 @@ const resolveAi = (ai) => {
   };
 };
 
-const parseAnswers = (text, count) => {
-  const raw = String(text || '');
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
+const formatAnswerValue = (val) => {
+  if (val == null) return '';
+  if (Array.isArray(val)) return val.map((x) => String(x == null ? '' : x).trim()).filter(Boolean).join('|');
+  return String(val).trim();
+};
 
-  let obj;
-  try { obj = JSON.parse(raw.slice(start, end + 1)); } catch (_) { return null; }
+const extractJsonPayload = (text) => {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidates = [];
+  if (fenced && fenced[1]) candidates.push(fenced[1].trim());
+  candidates.push(raw);
+
+  const objStart = raw.indexOf('{');
+  const objEnd = raw.lastIndexOf('}');
+  if (objStart >= 0 && objEnd > objStart) candidates.push(raw.slice(objStart, objEnd + 1));
+
+  const arrStart = raw.indexOf('[');
+  const arrEnd = raw.lastIndexOf(']');
+  if (arrStart >= 0 && arrEnd > arrStart) candidates.push(raw.slice(arrStart, arrEnd + 1));
+
+  for (let i = 0; i < candidates.length; i++) {
+    try { return JSON.parse(candidates[i]); } catch (_) {}
+  }
+  return null;
+};
+
+const normalizeAnswerArray = (arr) => arr
+  .map((a, i) => {
+    if (a == null) return null;
+    if (typeof a === 'object' && !Array.isArray(a)) {
+      const idx = Number(a.i != null ? a.i : (a.index != null ? a.index : i + 1));
+      const ans = formatAnswerValue(a.answer != null ? a.answer : a.ans);
+      return ans ? { i: Number.isFinite(idx) ? idx : i + 1, answer: ans } : null;
+    }
+    const ans = formatAnswerValue(a);
+    return ans ? { i: i + 1, answer: ans } : null;
+  })
+  .filter(Boolean);
+
+const parseAnswers = (text, count) => {
+  const obj = extractJsonPayload(text);
+  if (obj == null) return null;
+
+  if (Array.isArray(obj)) {
+    const out = normalizeAnswerArray(obj);
+    return out.length ? out : null;
+  }
+
+  if (typeof obj !== 'object') return null;
 
   if (Array.isArray(obj.answers)) {
-    return obj.answers.map((a, i) => ({
-      i: Number(a.i != null ? a.i : i + 1),
-      answer: Array.isArray(a.answer) ? a.answer.join('|') : String(a.answer == null ? '' : a.answer).trim()
-    }));
+    const out = normalizeAnswerArray(obj.answers);
+    return out.length ? out : null;
   }
 
   if (obj.answer != null) {
-    return [{ i: 1, answer: Array.isArray(obj.answer) ? obj.answer.join('|') : String(obj.answer).trim() }];
+    const ans = formatAnswerValue(obj.answer);
+    return ans ? [{ i: 1, answer: ans }] : null;
   }
 
-  // 放宽：模型可能返回 {"1":"A","2":"B"}
+  // 放宽：模型可能返回 {"1":"A","2":["空1","空2"]}
   const mapped = Object.keys(obj)
     .filter((k) => /^\d+$/.test(k))
-    .map((k) => ({ i: Number(k), answer: String(obj[k]).trim() }));
-  return mapped.length === count ? mapped : null;
+    .map((k) => ({ i: Number(k), answer: formatAnswerValue(obj[k]) }))
+    .filter((x) => x.answer);
+  return mapped.length ? mapped : null;
 };
 
 async function handleAi(payload) {
@@ -187,41 +232,49 @@ async function handleAi(payload) {
     return { error: '未授权访问 ' + r.baseUrl + '，请在设置页重新开关一次 AI 以触发授权' };
   }
 
-  const body = {
-    model: r.model,
-    temperature: r.temperature,
-    messages: [
-      { role: 'system', content: SYSTEM_PROMPT },
-      { role: 'user', content: buildUserPrompt(questions) }
-    ]
+  const isReasoner = /reasoner|^o1|^o3/i.test(r.model);
+  const makeBody = (useJsonMode) => {
+    const b = {
+      model: r.model,
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: buildUserPrompt(questions) }
+      ]
+    };
+    if (!isReasoner) b.temperature = r.temperature;
+    if (useJsonMode && !isReasoner) b.response_format = { type: 'json_object' };
+    return b;
   };
-  if (r.jsonMode) body.response_format = { type: 'json_object' };
 
   const url = r.baseUrl + '/chat/completions';
-  const out = await fetchWithRetry(url, {
+  const sendReq = (useJsonMode) => fetchWithRetry(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + r.key },
-    body: JSON.stringify(body)
+    body: JSON.stringify(makeBody(useJsonMode))
   }, r.timeout, 1);
+
+  let out = await sendReq(r.jsonMode);
+  if (!out.error && !out.ok && out.status === 400 && r.jsonMode && /response_format|json_object/i.test(out.text || '')) {
+    out = await sendReq(false);
+  }
 
   if (out.error) return { error: out.error };
 
-  const res = out.res;
-  if (!res.ok) {
-    let detail = '';
-    try { detail = (await res.text()).slice(0, 240); } catch (_) {}
-    return { error: 'HTTP ' + res.status + ' ' + detail };
+  if (!out.ok) {
+    return { error: 'HTTP ' + out.status + ' ' + String(out.text || '').slice(0, 240) };
   }
 
   let data;
-  try { data = await res.json(); } catch (_) { return { error: '响应不是 JSON' }; }
+  try { data = JSON.parse(out.text || ''); } catch (_) { return { error: '响应不是 JSON' }; }
 
   const text = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
   const answers = parseAnswers(text, questions.length);
   if (!answers || !answers.length) return { error: 'AI 返回无法解析', raw: String(text).slice(0, 300) };
 
   if (questions.length === 1) {
-    return { answer: answers[0].answer, answers: answers, model: r.model, provider: r.provider };
+    const first = answers.find((a) => Number(a.i) === Number(questions[0].i || 1)) || answers[0];
+    if (!first || !first.answer) return { error: 'AI 返回空答案', raw: String(text).slice(0, 300) };
+    return { answer: first.answer, answers: answers, model: r.model, provider: r.provider };
   }
   return { answers: answers, model: r.model, provider: r.provider };
 }
@@ -229,38 +282,52 @@ async function handleAi(payload) {
 /* ---------------- 外部题库接口 ---------------- */
 const escapeJsonString = (s) => JSON.stringify(String(s == null ? '' : s)).slice(1, -1);
 
+const INVALID_TIKU_TEXT = /^(?:未找到|未找到答案|暂无答案|无答案|没有找到|未收录|查无此题|查询失败|请求失败|暂无|not\s*found|null|undefined|none|error|fail|failed|success|ok)$/i;
+
 const looksLikeAnswer = (v) => {
-  const s = String(v || '').trim();
-  if (!s || s.length > 80) return false;
-  if (/^[A-Ha-h]{1,8}$/.test(s)) return true;
-  if (/^(对|错|正确|错误|√|×)$/.test(s)) return true;
-  if (/^[\u4e00-\u9fa5A-Za-z0-9 ,.，、]{1,60}$/.test(s)) return true;
-  return false;
+  const s = String(v == null ? '' : v).trim();
+  if (!s || s.length > 200) return false;
+  if (INVALID_TIKU_TEXT.test(s)) return false;
+  return true;
 };
 
-const pickAnswer = (data, depth) => {
+const ANSWER_KEYS = ['answer', 'ans', 'answers', 'correct', 'correctAnswer', 'rightAnswer', 'daan', 'value'];
+const CONTAINER_KEYS = ['data', 'result', 'results', 'items', 'list', 'records', 'body'];
+
+const pickAnswer = (data, depth, inAnswerField) => {
   const d = depth || 0;
-  if (d > 4 || data == null) return '';
+  if (d > 5 || data == null) return '';
+
   if (typeof data === 'string') return looksLikeAnswer(data) ? data.trim() : '';
-  if (typeof data === 'number') return '';
+  if (typeof data === 'number') return inAnswerField ? String(data) : '';
+  if (typeof data === 'boolean') return inAnswerField ? (data ? '对' : '错') : '';
+
   if (Array.isArray(data)) {
-    for (const it of data) {
-      const a = pickAnswer(it, d + 1);
+    if (inAnswerField && data.length && data.every((x) => typeof x === 'string' || typeof x === 'number')) {
+      const joined = data.map((x) => String(x).trim()).filter(looksLikeAnswer).join('|');
+      if (joined) return joined;
+    }
+    for (let i = 0; i < data.length; i++) {
+      const a = pickAnswer(data[i], d + 1, inAnswerField);
       if (a) return a;
     }
     return '';
   }
+
   if (typeof data === 'object') {
-    const keys = ['answer', 'ans', 'result', 'data', 'answers', 'correct', 'correctAnswer', 'value'];
-    for (const k of keys) {
+    for (let i = 0; i < ANSWER_KEYS.length; i++) {
+      const k = ANSWER_KEYS[i];
       if (k in data) {
-        const a = pickAnswer(data[k], d + 1);
+        const a = pickAnswer(data[k], d + 1, true);
         if (a) return a;
       }
     }
-    for (const k of Object.keys(data)) {
-      const a = pickAnswer(data[k], d + 1);
-      if (a) return a;
+    for (let i = 0; i < CONTAINER_KEYS.length; i++) {
+      const k = CONTAINER_KEYS[i];
+      if (k in data) {
+        const a = pickAnswer(data[k], d + 1, false);
+        if (a) return a;
+      }
     }
   }
   return '';
@@ -278,37 +345,53 @@ async function queryTiku(payload) {
 
   let headers = {};
   try { headers = JSON.parse(t.headers || '{}'); } catch (_) {}
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) headers = {};
 
+  const qRaw = String((payload && payload.question) || '');
+  const typeRaw = String((payload && payload.type) || '');
   const method = String(t.method || 'POST').toUpperCase();
   const bodyTpl = String(t.body || '{"question":"{{q}}","type":"{{type}}"}');
   const filled = bodyTpl
-    .replace(/\{\{q\}\}/g, escapeJsonString(payload && payload.question))
-    .replace(/\{\{type\}\}/g, escapeJsonString((payload && payload.type) || ''));
+    .replace(/\{\{q\}\}/g, escapeJsonString(qRaw))
+    .replace(/\{\{type\}\}/g, escapeJsonString(typeRaw));
 
-  let url = t.url;
+  let url = String(t.url).trim();
+  const hasPlaceholderInUrl = /\{\{q\}\}|\{\{type\}\}/.test(url);
+  if (hasPlaceholderInUrl) {
+    url = url
+      .replace(/\{\{q\}\}/g, encodeURIComponent(qRaw))
+      .replace(/\{\{type\}\}/g, encodeURIComponent(typeRaw));
+  }
+
   const options = { method: method, headers: headers };
 
   if (method === 'GET') {
-    let query = '';
-    try {
-      const obj = JSON.parse(filled);
-      query = new URLSearchParams(obj).toString();
-    } catch (_) {
-      query = 'question=' + encodeURIComponent((payload && payload.question) || '');
+    if (!hasPlaceholderInUrl) {
+      let query = '';
+      try {
+        const obj = JSON.parse(filled);
+        query = new URLSearchParams(obj).toString();
+      } catch (_) {
+        query = 'question=' + encodeURIComponent(qRaw);
+      }
+      url += (url.indexOf('?') >= 0 ? '&' : '?') + query;
     }
-    url += (url.indexOf('?') >= 0 ? '&' : '?') + query;
   } else {
+    const hasCt = Object.keys(headers).some((k) => k.toLowerCase() === 'content-type');
+    if (!hasCt && /^\s*[\[{]/.test(filled)) headers['Content-Type'] = 'application/json';
     options.body = filled;
   }
 
   const out = await fetchWithRetry(url, options, Number(t.timeoutMs) || 6000, 0);
   if (out.error) return { error: out.error };
-  if (!out.res.ok) return { error: 'HTTP ' + out.res.status };
+  if (!out.ok) return { error: 'HTTP ' + out.status };
 
   let data;
-  try { data = await out.res.json(); } catch (_) { return { error: '接口返回不是 JSON' }; }
+  try { data = JSON.parse(out.text || ''); } catch (_) { return { error: '接口返回不是 JSON' }; }
 
-  const answer = pickAnswer(data, 0);
+  const answer = pickAnswer(data, 0, false);
   if (!answer) return { error: '接口无答案', raw: JSON.stringify(data).slice(0, 200) };
   return { answer: answer };
 }
+
+self.__cxBgTest = { parseAnswers, pickAnswer, looksLikeAnswer, resolveAi };

@@ -5,15 +5,38 @@
   CXP.__solverReady = true;
 
   const cache = new Map();
+  const aiCache = new Map();
   const CACHE_LIMIT = 512;
   let cacheConfig = null;
   let cacheRevision = -1;
   let cacheSettings = '';
+  let aiSig = '';
 
-  const cacheResult = (key, result) => {
-    cache.set(key, result);
-    if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  const putLru = (map, key, result) => {
+    map.set(key, result);
+    if (map.size > CACHE_LIMIT) map.delete(map.keys().next().value);
   };
+
+  const cacheResult = (key, result) => putLru(cache, key, result);
+
+  const aiSignature = (cfg) => {
+    const ai = (cfg && cfg.ai) || {};
+    return JSON.stringify([!!ai.enabled, ai.provider || '', ai.baseUrl || '', ai.model || '']);
+  };
+
+  const syncAiCache = () => {
+    const sig = aiSignature(CXP.cfg);
+    if (sig !== aiSig) {
+      aiCache.clear();
+      aiSig = sig;
+    }
+  };
+
+  const aiKeyOf = (item) => JSON.stringify([
+    String((item && item.course) || '').trim(),
+    CXP.norm((item && item.question) || ''),
+    (item && item.kind) || ''
+  ]);
 
   const S = (CXP.solver = {
     stats: { bank: 0, tiku: 0, ai: 0, miss: 0 }
@@ -21,6 +44,11 @@
 
   S.resetStats = () => {
     S.stats = { bank: 0, tiku: 0, ai: 0, miss: 0 };
+  };
+
+  S.clearCache = () => {
+    cache.clear();
+    aiCache.clear();
   };
 
   S.sourceName = { bank: '本地题库', tiku: '外部题库', ai: 'AI' };
@@ -127,17 +155,28 @@
 
   /** 分批请求 AI，返回与 items 等长的数组，未命中为 null */
   S.askAi = async (items) => {
+    syncAiCache();
     const size = Math.max(1, Math.min(10, Number(CXP.cfg.ai.batchSize) || 5));
-    const results = [];
+    const results = new Array(items.length).fill(null);
+    const toAsk = [];
 
-    for (let i = 0; i < items.length; i += size) {
-      const chunk = items.slice(i, i + size);
+    for (let i = 0; i < items.length; i++) {
+      const k = aiKeyOf(items[i]);
+      if (aiCache.has(k)) {
+        results[i] = aiCache.get(k);
+      } else {
+        toAsk.push({ index: i, item: items[i], key: k });
+      }
+    }
+
+    for (let i = 0; i < toAsk.length; i += size) {
+      const chunk = toAsk.slice(i, i + size);
       const payload = {
-        questions: chunk.map((c, j) => ({
+        questions: chunk.map((entry, j) => ({
           i: j + 1,
-          question: c.question,
-          kind: c.kind || '',
-          options: c.options || []
+          question: entry.item.question,
+          kind: entry.item.kind || '',
+          options: entry.item.options || []
         }))
       };
 
@@ -145,21 +184,22 @@
 
       if (!res || res.error) {
         if (res && res.error) CXP.log('AI 请求失败：' + res.error, 'warn');
-        chunk.forEach(() => results.push(null));
         continue;
       }
 
       const answers = res.answers || (res.answer ? [{ i: 1, answer: res.answer }] : []);
-      chunk.forEach((c, j) => {
+      for (let j = 0; j < chunk.length; j++) {
+        const entry = chunk[j];
+        const c = entry.item;
         const found = answers.find((a) => Number(a.i) === j + 1);
         if (found && found.answer) {
           S.stats.ai++;
-          CXP.bank.record(c.question, found.answer, c.kind || '', c.course || '');
-          results.push({ answer: found.answer, source: 'AI' });
-        } else {
-          results.push(null);
+          const r = { answer: found.answer, source: 'AI' };
+          putLru(aiCache, entry.key, r);
+          try { await CXP.bank.record(c.question, found.answer, c.kind || '', c.course || '', { source: 'ai' }); } catch (_) {}
+          results[entry.index] = r;
         }
-      });
+      }
 
       await CXP.sleep(150);
     }

@@ -618,6 +618,238 @@ try {
   setLocation('mooc1.chaoxing.com', '/mycourse/studentstudy');
 }
 
+/* ---------------- v1.5.3 回归：全模块关键 Bug 修复验证 ---------------- */
+/* 1) 顶层窗口 toTop 不再丢弃 status（修复考试复核/视频/批量采集面板不显示） */
+CXP.panel.remote = { video: null, exam: null, batch: null };
+CXP.toTop({ type: 'status', key: 'exam', value: { total: 5, answered: 3, pending: [{ i: 4, title: 'T4' }] } });
+check('顶层 toTop 同步 exam 状态到 panel.remote', CXP.panel.remote.exam && CXP.panel.remote.exam.total, 5);
+check('顶层 toTop 同步 status 缓存', CXP.status.exam && CXP.status.exam.answered, 3);
+
+/* 2) mooc2 题型分值标签 (单选题, 5.0分) 清理与归一化 */
+check('cleanTitle 去除 mooc2 括号题型分值',
+  CXP.cleanTitle('1. (单选题, 5.0分) HTTP 协议默认使用的端口号是'),
+  'HTTP 协议默认使用的端口号是');
+check('cleanTitle 保留题干中的正常括号内容',
+  CXP.cleanTitle('2. （填空题，2分）关于 (TCP/IP) 的描述'),
+  '关于 (TCP/IP) 的描述');
+check('norm 归一化 mooc2 题型分值后可精确命中种子题库',
+  CXP.norm('3. (填空题, 5.0分) HTTP 协议默认使用的端口号是'),
+  CXP.norm('HTTP 协议默认使用的端口号是'));
+
+/* 3) 多选题文本拆分（种子题库真实格式）与判断题精确匹配 */
+const MULTI_OPTS = [
+  { letter: 'A', text: 'A. HTTP' },
+  { letter: 'B', text: 'B. FTP' },
+  { letter: 'C', text: 'C. SMTP' },
+  { letter: 'D', text: 'D. IP' }
+];
+check('quiz.mapAnswer 多选文本拆分命中全部选项',
+  CXP.quiz.mapAnswer(MULTI_OPTS, 'HTTP、FTP、SMTP', '多选').map((o) => o.letter),
+  ['A', 'B', 'C']);
+check('video.pickByAnswer 多选文本拆分命中全部选项',
+  CXP.video.pickByAnswer(MULTI_OPTS, 'HTTP、FTP、SMTP', '多选').map((o) => o.letter),
+  ['A', 'B', 'C']);
+check('quiz.mapAnswer 判断题不把「不正确」误判为「正确」',
+  CXP.quiz.mapAnswer([{ letter: 'A', text: 'A. 不正确' }, { letter: 'B', text: 'B. 正确' }], '对', '判断').map((o) => o.letter),
+  ['B']);
+
+/* 4) mooc2 子元素 .num_option.check_answer 选中态识别 + 单字选项「对/错」不被过滤 */
+const mooc2OptA = Object.assign(makeEl('div'), {
+  className: 'clearfix answerBg',
+  innerText: '对',
+  querySelector: () => null,
+  querySelectorAll: (sel) => String(sel).indexOf('check_answer') >= 0
+    ? [Object.assign(makeEl('span'), { className: 'num_option check_answer' })] : []
+});
+const mooc2OptB = Object.assign(makeEl('div'), {
+  className: 'clearfix answerBg',
+  innerText: '错',
+  querySelector: () => null,
+  querySelectorAll: () => []
+});
+const mooc2Q = Object.assign(makeEl('div'), {
+  querySelectorAll: (sel) => sel === '.answerBg' ? [mooc2OptA, mooc2OptB] : []
+});
+check('mooc2 单字选项「对/错」可正常识别', CXP.quiz.readOptionsOf(mooc2Q).length, 2);
+check('mooc2 子元素 check_answer 识别为已作答', CXP.quiz.isAnsweredOf(mooc2Q), true);
+
+/* 5) 提交按钮跳过 #tempsave 草稿与悬浮面板自身 #cxp-submit，导航跳过面板「下一节」chip */
+{
+  const prevQA = document.querySelectorAll;
+  try {
+    const tempSave = Object.assign(makeEl('a'), { id: 'tempsave', innerText: '暂时保存' });
+    const panelSubmit = Object.assign(makeEl('button'), { id: 'cxp-submit', innerText: '立即提交', closest: (s) => s === '#cxp-panel' ? {} : null });
+    const realSubmit = Object.assign(makeEl('a'), { id: 'submitBtn', innerText: '提交作业' });
+    document.querySelectorAll = (sel) => {
+      if (sel === '#submitBtn') return [realSubmit];
+      if (sel.indexOf('a, button') === 0) return [tempSave, panelSubmit, realSubmit];
+      return [];
+    };
+    check('findSubmitButton 跳过草稿与面板按钮并命中真提交', CXP.quiz.findSubmitButton(), realSubmit);
+
+    const panelChip = Object.assign(makeEl('span'), { innerText: '下一节', closest: (s) => s === '#cxp-panel' ? {} : null });
+    const realNext = Object.assign(makeEl('a'), { innerText: '下一节' });
+    document.querySelectorAll = (sel) => sel.indexOf('a, button') === 0 ? [panelChip, realNext] : [];
+    check('nav.findNext 跳过面板芯片并命中真实下一节', CXP.nav.findNext(), realNext);
+  } finally {
+    document.querySelectorAll = prevQA;
+  }
+}
+
+/* 6) nav 任务点 .ans-job-finished 识别 + 部分未完成不误判 + delayMs 最小间隔 */
+{
+  const prevQA = document.querySelectorAll;
+  const prevBodyText = document.body.innerText;
+  try {
+    const finBlock = Object.assign(makeEl('div'), {
+      classList: { contains: (c) => c === 'ans-job-finished', add: noop, remove: noop, toggle: noop }
+    });
+    document.querySelectorAll = (sel) => sel === '.ans-attach-ct, .ans-job' ? [finBlock] : [];
+    check('nav.allTasksDone 识别 mooc2 .ans-job-finished', CXP.nav.allTasksDone(), true);
+
+    document.querySelectorAll = () => [];
+    document.body.innerText = '图例：任务点已完成 / 任务点未完成';
+    check('nav.allTasksDone 页面同时含「未完成」时不误判完成', CXP.nav.allTasksDone(), false);
+  } finally {
+    document.querySelectorAll = prevQA;
+    document.body.innerText = prevBodyText;
+  }
+
+  CXP.nav.clear();
+  CXP.nav.gaveUpAt = 0;
+  CXP.nav.lastSwitchAt = Date.now();
+  CXP.cfg.nav = { autoNext: true, delayMs: 6000, maxPerHour: 60, maxRetries: 4, retryDelayMs: 5000 };
+  CXP.nav.request('test-delay');
+  check('nav.request 遵守 nav.delayMs 最小切换间隔',
+    CXP.nav.pending && (CXP.nav.pending.nextAt - CXP.nav.lastSwitchAt) >= 6000, true);
+  CXP.nav.clear();
+  CXP.nav.lastSwitchAt = 0;
+}
+
+/* 7) reader 识别 ananas/modules/pdf 文档帧 + 多容器跳过已到底容器 */
+setLocation('mooc1.chaoxing.com', '/ananas/modules/pdf/index.html');
+check('ananas/modules/pdf 识别为文档帧', CXP.reader.isDocFrame(), true);
+setLocation('mooc1.chaoxing.com', '/mycourse/studentstudy');
+
+/* 8) collector 填空提取不把 HTTP 截成 H、支持多空与 True 大小写 */
+{
+  const prevQA = document.querySelectorAll;
+  try {
+    const qHttp = Object.assign(makeEl('div'), {
+      innerText: '1. 【填空题】万维网使用的应用层协议是 正确答案：HTTP 解析：超文本传输协议',
+      querySelector: () => Object.assign(makeEl('div'), { innerText: '1. 【填空题】万维网使用的应用层协议是' })
+    });
+    const qMultiBlank = Object.assign(makeEl('div'), {
+      innerText: '2. 【填空题】数据库事务的 ACID 特性前两项是 正确答案：(1) 原子性 (2) 一致性 我的答案：略',
+      querySelector: () => Object.assign(makeEl('div'), { innerText: '2. 【填空题】数据库事务的 ACID 特性前两项是' })
+    });
+    const qJudge = Object.assign(makeEl('div'), {
+      innerText: '3. 【判断题】TCP 是面向连接的协议 正确答案：True 我的答案：False',
+      querySelector: () => Object.assign(makeEl('div'), { innerText: '3. 【判断题】TCP 是面向连接的协议' })
+    });
+    document.querySelectorAll = (sel) => sel.indexOf('.questionLi') >= 0 ? [qHttp, qMultiBlank, qJudge] : [];
+    const extracted = CXP.collector.extract();
+    check('collector 填空题不把 HTTP 误截为 H', extracted[0] && extracted[0].answer, 'HTTP');
+    check('collector 填空题多空合并为 | 分隔', extracted[1] && extracted[1].answer, '原子性|一致性');
+    check('collector 判断题大小写 True 识别为 对', extracted[2] && extracted[2].answer, '对');
+  } finally {
+    document.querySelectorAll = prevQA;
+  }
+}
+
+/* 9) bank 导入课程优先级（输入框 > JSON > 文件名）+ 冲突不污染旧课程 + parsePlain 选项 A: 不串台 */
+CXP.bank.items = [];
+CXP.bank.conflicts = [];
+await CXP.bank.import(JSON.stringify({ course: 'JSON课程', items: [{ q: '优先级测试题一', answer: 'A', course: '条目课程' }] }),
+  { forceCourse: '输入框课程', course: '文件名课程' });
+check('bank.import forceCourse 优先级高于 JSON/条目课程', CXP.bank.items[0] && CXP.bank.items[0].course, '输入框课程');
+
+await CXP.bank.import(JSON.stringify({ course: '别课', items: [{ q: '优先级测试题一', answer: 'B' }] }), { preferNew: false });
+check('bank.import 冲突拒收时不污染旧条目的课程归属', CXP.bank.items[0] && CXP.bank.items[0].course, '输入框课程');
+
+check('parsePlain 选项行 A:/B: 不干扰后续明确答案行',
+  CXP.bank.parsePlain('题目：Python 定义函数关键字\nA：def\nB：func\n答案：A')[0]?.answer, 'A');
+
+/* 10) solver AI 缓存：关闭本地题库后同题不重复请求 AI */
+{
+  const prevSend = CXP.send;
+  let aiCalls = 0;
+  try {
+    CXP.cfg = { fuzzyThreshold: 0.82, bank: { enabled: false }, tiku: { enabled: false }, ai: { enabled: true, batchSize: 6, provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1' } };
+    CXP.solver.clearCache();
+    CXP.send = async (msg) => {
+      if (msg.type === 'cx_ai_answer') {
+        aiCalls++;
+        return { answers: [{ i: 1, answer: 'C' }] };
+      }
+      return null;
+    };
+    const a1 = await CXP.solver.solveMany([{ idx: 0, question: 'AI缓存防重放测试题', kind: '单选' }]);
+    const a2 = await CXP.solver.solveMany([{ idx: 0, question: 'AI缓存防重放测试题', kind: '单选' }]);
+    check('solver 关闭本地题库时 AI 结果命中', a1.get(0)?.answer, 'C');
+    check('solver 关闭本地题库时同题复用 AI 缓存不重复请求', [a2.get(0)?.answer, aiCalls], ['C', 1]);
+  } finally {
+    CXP.send = prevSend;
+  }
+}
+
+/* 11) background.js 独立 VM 自检：AI 响应解析 + 外部题库提取 + baseUrl 规范化 */
+{
+  const bgSandbox = {
+    importScripts: (rel) => {
+      const p = path.join(ROOT, 'src', rel);
+      vm.runInContext(fs.readFileSync(p, 'utf8'), bgCtx, { filename: 'src/' + rel });
+    },
+    chrome: {
+      runtime: {
+        onInstalled: { addListener: noop },
+        onMessage: { addListener: noop },
+        getManifest: () => ({ version: manifest.version })
+      },
+      storage: { local: { get: async () => ({}), set: async () => {} } },
+      permissions: { contains: async () => true },
+      tabs: { create: async () => {} }
+    },
+    URL, URLSearchParams, JSON, Math, Date, Number, String, Array, Object, RegExp, Error, Promise, setTimeout, clearTimeout
+  };
+  bgSandbox.self = bgSandbox;
+  bgSandbox.globalThis = bgSandbox;
+  const bgCtx = vm.createContext(bgSandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/background.js'), 'utf8'), bgCtx, { filename: 'src/background.js' });
+  const bg = bgSandbox.__cxBgTest;
+
+  check('background resolveAi 自动去除误粘贴的 /chat/completions',
+    bg.resolveAi({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1/chat/completions/' }).baseUrl,
+    'https://api.deepseek.com/v1');
+
+  check('background parseAnswers 支持 Markdown 代码块包裹的 JSON',
+    bg.parseAnswers('```json\n{"answers":[{"i":1,"answer":"B"}]}\n```', 1),
+    [{ i: 1, answer: 'B' }]);
+
+  check('background parseAnswers 兼容字符串数组 answers 与 null 项不崩',
+    bg.parseAnswers('{"answers":["A", null, ["空1","空2"]]}', 3),
+    [{ i: 1, answer: 'A' }, { i: 3, answer: '空1|空2' }]);
+
+  check('background parseAnswers 支持部分数字键映射与填空数组',
+    bg.parseAnswers('{"1":"D","2":["原子性","一致性"]}', 3),
+    [{ i: 1, answer: 'D' }, { i: 2, answer: '原子性|一致性' }]);
+
+  check('background pickAnswer 不把 msg=未找到答案 误当答案',
+    bg.pickAnswer({ code: 0, msg: '未找到答案', data: null }, 0, false), '');
+
+  check('background pickAnswer 不把 message=success/question 误当答案',
+    bg.pickAnswer({ code: 1, message: 'success', question: 'HTTP默认端口', data: { answer: '' } }, 0, false), '');
+
+  check('background pickAnswer 支持数字型答案如 80',
+    bg.pickAnswer({ code: 1, data: { answer: 80 } }, 0, false), '80');
+
+  check('background pickAnswer 支持技术符号答案如 C++ / TCP/IP',
+    bg.pickAnswer({ data: { ans: 'C++' } }, 0, false), 'C++');
+
+  check('background pickAnswer 支持数组多空答案合并',
+    bg.pickAnswer({ data: { answers: ['原子性', '一致性'] } }, 0, false), '原子性|一致性');
+}
+
 /* ---------------- 汇总 ---------------- */
 const okCount = results.filter((r) => r.ok).length;
 console.log('\n──── 结果 ────');

@@ -10,6 +10,7 @@
     pending: null,     // { reason, attempts, nextAt }
     running: false,
     gaveUpAt: 0,       // 放弃时间：短时间内别再来一轮
+    lastSwitchAt: 0,   // 上次成功切章时间（配合 nav.delayMs 控制最小间隔）
     history: [],       // 最近一小时的切换时间戳
     count: 0,
     startedAt: Date.now()   // 进入页面的时间：任务点完成判定要等几秒再动手
@@ -46,42 +47,50 @@
   };
 
   const textTargets = () => CXP.qa('a, button, div, span, li, input[type=button]')
-    .filter((el) => CXP.isVisible(el) && el.children.length <= 2);
+    .filter((el) => !CXP.inPanel(el) && CXP.isVisible(el) && el.children.length <= 2);
 
   /* ---------------- 找入口 ---------------- */
   N.findNext = () => {
     for (let i = 0; i < NEXT_SELECTORS.length; i++) {
       const list = CXP.qa(NEXT_SELECTORS[i]);
       for (let j = 0; j < list.length; j++) {
-        if (CXP.isVisible(list[j])) return list[j];
+        if (!CXP.inPanel(list[j]) && CXP.isVisible(list[j])) return list[j];
       }
     }
 
-    const byText = textTargets().filter((el) => NEXT_TEXT.test(CXP.text(el)));
+    const byText = textTargets().filter((el) => NEXT_TEXT.test(CXP.btnText(el)));
     if (byText.length) return byText[0];
 
     return N.nextFromCatalog();
   };
 
-  /** 目录兜底：当前激活节点的下一个可点节点（跳过章节标题行的容器） */
+  /** 目录兜底：按文档顺序找当前激活节点之后的下一个可点节点（支持跨章组与 mooc2 onclick 节点） */
   N.nextFromCatalog = () => {
     const active = CXP.q('.posCatalog_select .posCatalog_active') ||
       CXP.q('.posCatalog_active') ||
       CXP.q('.catalog_points_blue') ||
       CXP.q('.posCatalog_select.active');
+    if (!active) return null;
 
-    const anchor = active || CXP.q('.posCatalog_select:last-of-type');
-    if (!anchor) return null;
+    const activeRow = active.closest('.posCatalog_select, .catalog_sbar, .cells, .ncells, li') || active;
+    const allRows = CXP.qa('.posCatalog_select, .catalog_sbar, .cells, .ncells').filter((el) => !CXP.inPanel(el));
+    const idx = allRows.indexOf(activeRow);
 
-    let item = active
-      ? (active.closest('.posCatalog_select') || active.closest('li') || active)
-      : null;
-    if (!item) return null;
+    if (idx >= 0) {
+      for (let i = idx + 1; i < allRows.length; i++) {
+        const row = allRows[i];
+        if (!CXP.isVisible(row)) continue;
+        const clickable = row.querySelector('a[href], .posCatalog_name, [onclick]');
+        if (clickable && CXP.isVisible(clickable)) return clickable;
+        return row;
+      }
+    }
 
+    let item = activeRow;
     for (let step = 0; step < 30 && item; step++) {
       item = item.nextElementSibling;
       if (!item || !CXP.isVisible(item)) continue;
-      const link = item.querySelector('a[href]');
+      const link = item.querySelector('a[href], .posCatalog_name, [onclick]');
       if (link && CXP.isVisible(link)) return link;
     }
     return null;
@@ -90,8 +99,9 @@
   /* ---------------- 遮罩清理 ---------------- */
   N.clearBlockers = () => {
     const cands = CXP.qa('a, button, span, div, input[type=button]').filter((el) => {
+      if (CXP.inPanel(el)) return false;
       if (!CXP.isVisible(el)) return false;
-      if (!DISMISS_TEXT.test(CXP.text(el))) return false;
+      if (!DISMISS_TEXT.test(CXP.btnText(el))) return false;
       return !!el.closest(MODAL);
     });
     if (!cands.length) return 0;
@@ -106,11 +116,13 @@
   const snapshot = () => {
     const active = CXP.q('.posCatalog_active') || CXP.q('.catalog_points_blue');
     const title = CXP.q('#curChapterName, .chapterName, .curChapter, .chapter_title');
+    const frame = CXP.q('iframe#iframe, iframe[src*="knowledge/cards"]');
     const video = CXP.video && CXP.video.el;
     return [
       location.href,
       CXP.text(active),
       CXP.text(title),
+      (frame && CXP.attr(frame, 'src')) || '',
       (video && (video.currentSrc || video.src)) || ''
     ].join('|');
   };
@@ -146,7 +158,10 @@
       CXP.log('自动下一节刚刚连续失败，5 分钟内不再自动尝试');
       return false;
     }
-    N.pending = { reason: reason || '', attempts: 0, nextAt: Date.now() };
+    const delay = Math.max(0, Number(CXP.cfg && CXP.cfg.nav && CXP.cfg.nav.delayMs) || 0);
+    const now = Date.now();
+    const nextAt = N.lastSwitchAt ? Math.max(now, N.lastSwitchAt + delay) : now;
+    N.pending = { reason: reason || '', attempts: 0, nextAt: nextAt };
     return true;
   };
 
@@ -179,10 +194,13 @@
     // 不做 scrollIntoView：它会把页面滚到"下一节"按钮处，看起来就是界面乱跳。
     // DOM 元素的 click() 不要求可见，直接点即可。
     try { el.click(); } catch (_) {}
-    N.history.push(Date.now());
 
     const changed = await waitChanged(before, 4500);
-    if (!changed) {
+    if (changed) {
+      const ts = Date.now();
+      N.history.push(ts);
+      N.lastSwitchAt = ts;
+    } else {
       CXP.log('点击后页面没有变化：可能是 iframe、章节锁定或有弹窗拦着', 'warn');
     }
     return changed;
@@ -192,16 +210,32 @@
   /* ---------------- 任务点完成即切下一节（覆盖视频/文档/PPT/测验所有类型）----------------
      原先只有"视频播完"一个触发源，PPT 与文档类任务点永远推不动。 */
   const DONE_MARK = '任务点已完成';
+  const UNDONE_MARK = /任务点未完成|未完成任务点/;
 
   N.doneFiredFor = '';
 
+  const blockIsDone = (b) => {
+    if (!b) return false;
+    if (b.classList && b.classList.contains('ans-job-finished')) return true;
+    if (CXP.q('.ans-job-finished, [aria-label*="任务点已完成"], [title*="任务点已完成"]', b)) return true;
+    const text = CXP.text(b);
+    return text.indexOf(DONE_MARK) >= 0 && !UNDONE_MARK.test(text);
+  };
+
   N.allTasksDone = () => {
-    const blocks = CXP.qa('.ans-attach-ct, .ans-job');
+    const blocks = CXP.qa('.ans-attach-ct, .ans-job').filter((el) => !CXP.inPanel(el));
     if (blocks.length) {
-      return blocks.every((b) => CXP.text(b).indexOf(DONE_MARK) >= 0);
+      const taskBlocks = blocks.filter((b) =>
+        (b.classList && b.classList.contains('ans-job-finished')) ||
+        !!CXP.q('.ans-job-icon, .ans-job-finished, [aria-label*="任务点"], [title*="任务点"]', b) ||
+        /任务点/.test(CXP.text(b))
+      );
+      const target = taskBlocks.length ? taskBlocks : blocks;
+      return target.every(blockIsDone);
     }
-    // 没有任务点容器时，退化看页面文案（单任务点章节常见）
-    return CXP.text(document.body).indexOf(DONE_MARK) >= 0;
+    // 没有任务点容器时，退化看页面文案（单任务点章节常见；含"未完成"则不判完成）
+    const bodyText = CXP.text(document.body);
+    return bodyText.indexOf(DONE_MARK) >= 0 && !UNDONE_MARK.test(bodyText);
   };
 
   N.watchDone = () => {
@@ -212,13 +246,18 @@
       return;
     }
 
-    const key = location.href;
+    const key = snapshot();
     if (N.doneFiredFor === key) return;
     if (Date.now() - N.startedAt < 4000) return;   // 刚进页面先等 4 秒，避免瞬间连跳
 
     N.doneFiredFor = key;
     CXP.log('本页任务点已全部完成，准备切下一节');
-    N.goNext('task-done');
+    if (window.top === window) {
+      N.goNext('task-done', { task: true });
+    } else {
+      // knowledge/cards 子 iframe 里没有切章按钮，必须上报给顶层学习页执行
+      CXP.toTop({ type: 'cmd', cmd: 'next', reason: 'task-done', task: true });
+    }
   };
 
   N.tick = async () => {

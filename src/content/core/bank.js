@@ -100,10 +100,11 @@
     },
 
     async setCourseEnabled(name, on) {
+      if (!name) return;
       this.disabled = this.disabled.filter((n) => n !== name);
       if (!on) this.disabled.push(name);
       await this.persistDisabled();
-      CXP.log((on ? '启用' : '停用') + '课程题库：' + (name || '未分类'));
+      CXP.log((on ? '启用' : '停用') + '课程题库：' + name);
     },
 
     activeCount() {
@@ -290,11 +291,15 @@
         const t = line.trim();
         if (!t) return;
         const qm = t.match(/^(?:题目|问题|题干|Q)\s*[:：]\s*(.+)$/i);
-        const am = t.match(/^(?:答案|正确答案|ANSWER|A)\s*[:：]\s*(.+)$/i);
+        const amExplicit = t.match(/^(?:答案|正确答案|ANSWER)\s*[:：]\s*(.+)$/i);
+        const amShort = t.match(/^A\s*[:：]\s*(.+)$/i);
+        const optNext = /^[B-Hb-h]\s*[:：]\s*.+/.test(t);
         const tm = t.match(/^(?:类型|题型|TYPE|T)\s*[:：]\s*(.+)$/i);
-        if (qm) { flush(); cur = { q: qm[1], answer: '', type: '' }; return; }
+        if (qm) { flush(); cur = { q: qm[1], answer: '', type: '', _explicit: false }; return; }
         if (!cur) return;
-        if (am) { cur.answer = am[1]; return; }
+        if (amExplicit) { cur.answer = amExplicit[1]; cur._explicit = true; return; }
+        if (amShort && !cur._explicit && !cur.answer) { cur.answer = amShort[1]; return; }
+        if (optNext && !cur._explicit && cur.answer) { cur.answer = ''; return; }
         if (tm) { cur.type = tm[1]; return; }
         if (!cur.answer && /^[A-Ha-h][A-Ha-h\s、,，]*$/.test(t) && t.length <= 10) {
           cur.answer = t.toUpperCase().replace(/[^A-H]/g, '');
@@ -313,18 +318,21 @@
       if (!raw) return 0;
 
       let items = [];
-      let course = (opts && opts.course) || '';
+      const forceCourse = String((opts && opts.forceCourse) || '').trim();
+      const fallbackCourse = String((opts && opts.course) || '').trim();
+      let course = forceCourse || fallbackCourse;
 
       if (raw[0] === '[' || raw[0] === '{') {
         let data;
         try { data = JSON.parse(raw); } catch (_) { CXP.log('题库 JSON 解析失败', 'error'); return 0; }
-        if (!Array.isArray(data) && data.course) course = String(data.course);
+        const fileCourse = (!Array.isArray(data) && data.course) ? String(data.course).trim() : '';
+        course = forceCourse || fileCourse || fallbackCourse;
         const arr = Array.isArray(data) ? data : (data.items || []);
         items = arr.map((it) => ({
           q: it.q || it.question || it.title || '',
           answer: it.answer == null ? '' : it.answer,
           type: it.type || '',
-          course: it.course || course
+          course: forceCourse || String(it.course || '').trim() || fileCourse || fallbackCourse
         })).filter((it) => it.q && String(it.answer) !== '');
       } else {
         items = bank.parsePlain(raw).map((it) => Object.assign({ course: course }, it));
@@ -343,12 +351,20 @@
         const exist = bank.items.find((x) => keyOf(x) === key);
 
         if (exist) {
-          if (it.type) exist.type = it.type;
-          if (it.course) exist.course = it.course;
-
           const newAnswer = String(it.answer).trim();
-          if (sameAnswer(exist.answer, newAnswer)) { same++; return; }
-          if (preferNew) { exist.answer = newAnswer; updated++; return; }
+          if (sameAnswer(exist.answer, newAnswer)) {
+            if (it.type && !exist.type) exist.type = it.type;
+            if (it.course && !exist.course) exist.course = it.course;
+            same++;
+            return;
+          }
+          if (preferNew) {
+            if (it.type) exist.type = it.type;
+            if (it.course) exist.course = it.course;
+            exist.answer = newAnswer;
+            updated++;
+            return;
+          }
 
           const dup = bank.conflicts.some((c) => CXP.norm(c.q) === key && canon(c.newAnswer) === canon(newAnswer));
           if (!dup) {

@@ -252,6 +252,7 @@
 
     const fresh = CXP.ensureFresh();
     if (fresh.stale) showStale(fresh.reason);
+    else if (CXP.health && CXP.health.stale) showStale(CXP.health.reason);
     else if (P.staleShown) hideStale();
   };
 
@@ -304,6 +305,7 @@
     P.root = root;
     P.logEl = root.querySelector('.cxp-log');
     P.statusEl = root.querySelector('.cxp-status');
+    Object.assign(P.remote, CXP.status || {});
 
     renderChips();
     refreshStatus();
@@ -315,7 +317,15 @@
 
     const speed = root.querySelector('.cxp-speed input');
     const speedVal = root.querySelector('.cxp-speed b');
-    speed.value = String(CXP.cfg.video.speed);
+    const syncControls = () => {
+      renderChips();
+      const sp = Number((CXP.cfg && CXP.cfg.video && CXP.cfg.video.speed) || 1.5);
+      speed.value = String(sp);
+      speedVal.textContent = sp.toFixed(2).replace(/\.?0+$/, '') + 'x';
+    };
+    syncControls();
+    if (CXP.onCfgChange) CXP.onCfgChange(syncControls);
+
     speed.addEventListener('input', async () => {
       const v = Number(speed.value);
       speedVal.textContent = v.toFixed(2).replace(/\.?0+$/, '') + 'x';
@@ -344,10 +354,10 @@
       CXP.log('已广播「立即提交」到所有 frame');
     });
 
-    root.querySelector('#cxp-collect').addEventListener('click', async () => {
+    root.querySelector('#cxp-collect').addEventListener('click', () => {
       if (!CXP.collector) return CXP.log('采集模块未加载', 'warn');
-      const n = await CXP.collector.run();
-      if (n) CXP.log('已抓取 ' + n + ' 题，可在设置页按课程导出');
+      CXP.log('已向本页及子框架发出「抓答案」指令…');
+      CXP.broadcast({ type: 'cmd', cmd: 'collect' });
     });
 
     root.querySelector('#cxp-batch').addEventListener('click', async () => {
@@ -361,8 +371,7 @@
     root.querySelector('#cxp-scan').addEventListener('click', () => {
       if (!CXP.reader || !CXP.reader.scan) return CXP.log('扫描模块未加载', 'warn');
       CXP.log('开始扫描本页结构（含子框架）…');
-      try { CXP.reader.scan(); } catch (e) { CXP.log('扫描失败：' + e.message, 'error'); }
-      try { if (CXP.broadcast) CXP.broadcast({ type: 'cmd', cmd: 'scan' }); } catch (_) {}
+      try { if (CXP.broadcast) CXP.broadcast({ type: 'cmd', cmd: 'scan' }); } catch (e) { CXP.log('扫描失败：' + e.message, 'error'); }
     });
 
     /* 拖动 */

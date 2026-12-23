@@ -2,6 +2,39 @@
 
 本项目遵循语义化版本（`主.次.修订`）。所有时间均为本地发布日。
 
+## 1.5.3 · 深度排障修复：mooc2 选中态、顶层面板状态、防误提交与 AI/题库健壮性
+
+**修复**
+
+- **顶层面板状态同步（`util.js` / `panel.js`）**：修复 `CXP.toTop()` 在顶层窗口直接 `return` 导致顶层考试复核清单、顶层视频进度与全部批量采集进度永远不显示的严重缺陷。
+- **mooc2 选项与题干兼容（`quiz.js` / `util.js`）**：
+  - `isChosen()` 补齐学习通 mooc2 子元素 `.num_option.check_answer` / `.num_option_dx.check_answer_dx` 与 `aria-checked` 识别，修复「已选仍判未答、反复取消多选、答完不提交」问题；
+  - `fromBlocks()` 放宽文本长度 `>= 1`，修复单字选项「对/错」「0/1」被过滤；
+  - `cleanTitle()` / `norm()` 自动剥离 `(单选题, 5.0分)` 等括号题型分值标签，修复本地题库大面积漏命中；
+  - `mapAnswer()` / `video.pickByAnswer()` 支持多选题分隔文本（如种子题库里的 `HTTP、FTP、SMTP`）逐项命中全部选项，并修复判断题「不正确」误匹配「正确」问题；
+  - `Q.parse()` / `readType()` / `isAnswered()` 完整覆盖 UEditor 富文本 iframe，写完补发 `change / keyup / blur`。
+- **防误点草稿与面板自点（`quiz.js` / `nav.js` / `reader.js` / `util.js`）**：
+  - 移除 `SUBMIT_SELECTORS` 中排在首位的 `#tempsave`（暂时保存）与 `saveWork`，按文本屏蔽「暂时保存/保存草稿」按钮；
+  - 全面排除 `#cxp-panel` 内部元素，防止「提交」误点自身 `#cxp-submit` 死循环、「下一节」误点面板芯片自关开关；
+  - 兼容 `<input type="button|submit">` 的 `value` 文本读取。
+- **防 AI 重复调用与题号错位（`quiz.js` / `solver.js`）**：
+  - 新增 `aiCache` 与 `Q.tried` 尝试记录，关闭本地题库或遇到简答/失败题时不再每 6 秒重复请求 DeepSeek 烧额度；
+  - `askAi` 顺序 `await bank.record`，消除批量回写并发覆盖；
+  - 保留 1 基真实题号，考试复核清单直接按 `after.unanswered` 生成。
+- **后台 AI / 外部题库引擎（`background.js`）**：
+  - `fetchWithRetry` 超时覆盖完整响应体读取；`resolveAi` 自动去除误贴的 `/chat/completions`；支持推理模型与 400 不支持 `response_format` 时自动降级重试；
+  - `parseAnswers` 兼容 Markdown 代码块、字符串数组、`null` 容错与部分数字键映射；
+  - `pickAnswer` 严格限制在答案/容器键内提取，不再误把 `msg: "未找到答案"` / `message: "success"` 当答案入库，同时支持数字答案（`80`）、数组答案与 `C++` / `TCP/IP` 等符号答案。
+- **章节导航与文档翻页（`nav.js` / `reader.js`）**：
+  - `nav.watchDone()` 在 `knowledge/cards` 子 iframe 中改为向顶层发 `cmd: 'next'`，并识别 `.ans-job-finished` 与 `[aria-label*="任务点已完成"]`；
+  - `nav.nextFromCatalog()` 支持跨章组与 mooc2 `onclick` 目录节点；真正落实 `nav.delayMs` 最小切章间隔；
+  - `reader.isDocFrame()` 补充识别 `/ananas/modules/pdf|ppt|doc|office`，多滚动容器跳过已到底容器。
+- **答案采集与设置页（`collector.js` / `boot.js` / `popup.js` / `bank.js` / `tools/`）**：
+  - 修复采集正则将填空答案 `HTTP` 误截成 `H` 的题库污染问题，新增填空题/多空答案与大小写 `True/False` 采集；`todo.add/remove` 自动先加载存储防覆写；「抓答案」支持跨 iframe 广播；
+  - 修复独立标签页打开设置页时批量采集向自身发消息必败问题（改找最近学习通标签页并限定 `{ frameId: 0 }`），`boot.js` 仅顶层响应防多帧竞态；
+  - 修复 `chrome.permissions.request` 前置 `await` 丢手势与 URL 逐键弹窗问题；实现面板与设置页配置双向热同步；修复 `bank.import` 课程优先级与冲突污染旧课程问题；
+  - `tools/browser-status.mjs` 改为读取全部 `.log/.ldb` 文件，`tools/validate.mjs` 增加跨文件版本一致性检查。
+
 ## 1.5.2 · 课件翻页冷却修正 + 题库缓存按课程区分
 
 **修复**

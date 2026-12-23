@@ -23,7 +23,8 @@
     try {
       const host = location.host || '';
       const path = location.pathname || '';
-      return /pan-yz|m-screen/i.test(host) || /m-screen/i.test(path);
+      return /pan-yz|m-screen/i.test(host) ||
+        /m-screen|ananas\/modules\/(?:pdf|ppt|doc|document|office)/i.test(path);
     } catch (_) {
       return false;
     }
@@ -82,7 +83,7 @@
     roots.forEach((root) => {
       CXP.qa('a, button, [role=button], [onclick]', root).forEach((el) => candidates.add(el));
     });
-    return Array.from(candidates).filter((el) => !el.disabled &&
+    return Array.from(candidates).filter((el) => !CXP.inPanel(el) && !el.disabled &&
       CXP.attr(el, 'aria-disabled') !== 'true' && pageLabel(el) && CXP.isVisible(el));
   };
 
@@ -102,15 +103,14 @@
     const roots = readerRoots(inViewer, inViewer ? [] : docFrames());
     if (!roots.size) return;
 
-    const [box] = scrollables(roots, inViewer);
+    const boxes = scrollables(roots, inViewer);
+    const box = boxes.find((b) => b.scrollTop < (b.scrollHeight - b.clientHeight) - 4);
     if (box) {
       const max = box.scrollHeight - box.clientHeight;
-      if (box.scrollTop < max - 4) {
-        const step = Number(CXP.cfg.reader.scrollStep);
-        box.scrollTop = Math.min(max, box.scrollTop + (Number.isFinite(step) && step > 0 ? step : 240));
-        R.atBottom = false;
-        return;
-      }
+      const step = Number(CXP.cfg.reader.scrollStep);
+      box.scrollTop = Math.min(max, box.scrollTop + (Number.isFinite(step) && step > 0 ? step : 240));
+      R.atBottom = false;
+      return;
     }
     // 没有可滚容器（或已滚到底）→ 进入翻页分支
     R.atBottom = true;

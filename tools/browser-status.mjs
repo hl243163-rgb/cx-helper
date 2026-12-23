@@ -147,8 +147,18 @@ const inspectStorage = (profileDir, id) => {
   } catch (_) {}
 
   try {
-    const buf = fs.readFileSync(path.join(dir, '000003.log'));
-    out.raw = buf.toString('latin1');
+    const dataFiles = fs.readdirSync(dir)
+      .filter((f) => /\.(?:log|ldb)$/i.test(f))
+      .map((f) => {
+        const full = path.join(dir, f);
+        let mtime = 0;
+        try { mtime = fs.statSync(full).mtimeMs; } catch (_) {}
+        return { full, mtime };
+      })
+      .sort((a, b) => a.mtime - b.mtime);
+    out.raw = dataFiles.map((f) => {
+      try { return fs.readFileSync(f.full).toString('latin1'); } catch (_) { return ''; }
+    }).join('\n');
   } catch (_) {}
 
   KEYS.forEach((k) => { out.keys[k] = out.raw ? out.raw.split(k).length - 1 : 0; });

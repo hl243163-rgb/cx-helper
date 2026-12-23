@@ -4,7 +4,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.5.2';
+  CXP.VERSION = '1.5.3';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -23,7 +23,14 @@
 
   CXP.toTop = (msg) => {
     try {
-      if (isTop()) return;
+      if (!msg) return;
+      if (isTop()) {
+        if (msg.type === 'status') {
+          CXP.status[msg.key] = msg.value;
+          if (CXP.panel && CXP.panel.setStatus) CXP.panel.setStatus(msg.key, msg.value);
+        }
+        return;
+      }
       window.top.postMessage(Object.assign({ __cxp: 1 }, msg), '*');
     } catch (_) {}
   };
@@ -96,25 +103,37 @@
 
   CXP.text = (el) => (el ? String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '');
 
+  CXP.btnText = (el) => {
+    if (!el) return '';
+    if (String(el.tagName || '').toUpperCase() === 'INPUT') return String(el.value || '').replace(/\s+/g, ' ').trim();
+    return CXP.text(el);
+  };
+
+  CXP.inPanel = (el) => !!(el && el.closest && el.closest('#cxp-panel'));
+
   CXP.attr = (el, name) => (el && el.getAttribute ? el.getAttribute(name) || '' : '');
 
   /* ---------------- 文本归一化 ---------------- */
   const FULLWIDTH = /[\uFF01-\uFF5E]/g;
+  const TYPE_TAG_BRACKET = /[【\[][^】\]]{0,16}?(?:单选|多选|判断|填空|简答|论述|名词解释|不定项|计算|材料|阅读理解)[^】\]]{0,12}[】\]]/g;
+  const TYPE_TAG_PAREN = /[（(]\s*(?:(?:单选|多选|判断|填空|简答|论述|名词解释|不定项|计算|材料|阅读理解)题?(?:\s*[,，、/]\s*\d+(?:\.\d+)?\s*分?)?|\d+(?:\.\d+)?\s*分)\s*[）)]/g;
 
   CXP.norm = (input) => String(input == null ? '' : input)
     .replace(FULLWIDTH, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/\u3000/g, ' ')
     .replace(/^\s*(?:第\s*)?\d+\s*(?:题)?\s*[、.．)）]\s*/, '')
+    .replace(TYPE_TAG_PAREN, '')
     .replace(/[（(]\s*[)）]/g, '')
     .replace(/[\s\u00a0]+/g, '')
     .replace(/[“”"'‘’`·]/g, '')
     .replace(/[，。；：、！？,.;:!?~—\-_/\\|\[\]{}<>《》]/g, '')
     .toLowerCase();
 
-  /** 去掉题号与【单选题】这类题型标签，保留纯题干 */
+  /** 去掉题号与【单选题】/(单选题, 5.0分) 这类题型分值标签，保留纯题干 */
   CXP.cleanTitle = (raw) => String(raw || '')
     .replace(/^\s*\d+\s*[、.．)）]\s*/, '')
-    .replace(/[【\[][^】\]]{0,8}?(?:单选|多选|判断|填空|简答|论述|名词解释|不定项)[^】\]]{0,4}[】\]]/g, '')
+    .replace(TYPE_TAG_BRACKET, '')
+    .replace(TYPE_TAG_PAREN, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -207,14 +226,26 @@
       if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
         chrome.runtime.sendMessage(msg, (res) => {
           const err = chrome.runtime.lastError;
-          if (err) CXP.markStale(String(err.message || err));
+          if (err) {
+            const errMsg = String(err.message || err);
+            if (/invalidated/i.test(errMsg) || CXP.ensureFresh().stale) {
+              CXP.markStale(errMsg);
+            }
+            resolve({ error: errMsg });
+            return;
+          }
           resolve(res || null);
         });
         return;
       }
     } catch (e) {
       // 扩展被 reload/更新后，本页的 chrome.* 会抛 "Extension context invalidated"
-      CXP.markStale(String((e && e.message) || e));
+      const errMsg = String((e && e.message) || e);
+      if (/invalidated/i.test(errMsg) || CXP.ensureFresh().stale) {
+        CXP.markStale(errMsg);
+      }
+      resolve({ error: errMsg });
+      return;
     }
     resolve(null);
   });
@@ -275,15 +306,30 @@
     try { walk(window.top, 0); } catch (_) { walk(window, 0); }
   };
 
-  /** 当前课程名：优先页面上的课程标题，其次文档标题首段 */
-  CXP.courseName = () => {
+  const GENERIC_COURSE_TITLE = /^(?:做作业|测验|作业|考试|视频|视频播放|学习通|超星|超星学习通|章节测试|章节测验|查看作业|查看考试|任务点|任务点学习|学生学习|课程学习|Untitled)$/i;
+
+  const extractCourseFromDoc = (doc) => {
+    if (!doc) return '';
     const sels = ['#courseName', '.courseName', '.course-name', '[class*="courseName"]', '.course_title', '#course_title', '.courseTitle'];
-    const el = CXP.pickVisible(sels) || CXP.pick(sels);
+    const el = CXP.pickVisible(sels, doc) || CXP.pick(sels, doc);
     const name = el ? CXP.text(el) : '';
-    if (name && name.length <= 40) return name;
-    const t = String(document.title || '').replace(/\s+/g, ' ').trim();
+    if (name && name.length <= 40 && !GENERIC_COURSE_TITLE.test(name)) return name;
+    const t = String(doc.title || '').replace(/\s+/g, ' ').trim();
     const seg = t.split(/[-_—|·]/)[0].trim();
-    return seg && seg.length <= 40 ? seg : '';
+    return seg && seg.length <= 40 && !GENERIC_COURSE_TITLE.test(seg) ? seg : '';
+  };
+
+  /** 当前课程名：优先页面上的课程标题，其次文档标题首段；子 frame 同源时自动回溯顶层文档 */
+  CXP.courseName = () => {
+    const local = extractCourseFromDoc(document);
+    if (local) return local;
+    if (!isTop()) {
+      try {
+        const topDoc = window.top && window.top.document;
+        if (topDoc && topDoc !== document) return extractCourseFromDoc(topDoc);
+      } catch (_) {}
+    }
+    return '';
   };
 
   /* ---------------- 页面类型 ---------------- */
@@ -308,9 +354,10 @@
   CXP.clickConfirm = async (wordRe) => {
     const re = wordRe || /^(确定|确认|是|继续|好|我知道了)$/;
     const MODAL = '[class*="layer"],[class*="pop"],[class*="dialog"],[class*="mask"],[class*="confirm"],[id*="pop"],[id*="confirm"],[id*="dialog"]';
-    const cands = CXP.qa('a, button, span, div, input[type=button]').filter((el) => {
+    const cands = CXP.qa('a, button, span, div, input[type=button], input[type=submit]').filter((el) => {
+      if (CXP.inPanel(el)) return false;
       if (!CXP.isVisible(el)) return false;
-      if (!re.test(CXP.text(el))) return false;
+      if (!re.test(CXP.btnText(el))) return false;
       if (el.closest('.questionLi, .Zy_TItle, .answerList, .ans-videoquiz')) return false;
       return !!el.closest(MODAL);
     });

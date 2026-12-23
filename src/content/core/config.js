@@ -14,6 +14,7 @@
   const merge = (base, patch) => {
     if (!patch || typeof patch !== 'object') return base;
     Object.keys(patch).forEach((k) => {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
       const v = patch[k];
       if (v && typeof v === 'object' && !Array.isArray(v)) {
         base[k] = merge(base[k] && typeof base[k] === 'object' ? base[k] : {}, v);
@@ -26,6 +27,15 @@
 
   CXP.deepMerge = merge;
   CXP.cfg = merge(clone(DEFAULTS), {});
+  CXP.cfgListeners = CXP.cfgListeners || [];
+  CXP.onCfgChange = (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    CXP.cfgListeners.push(fn);
+    return () => { CXP.cfgListeners = CXP.cfgListeners.filter((f) => f !== fn); };
+  };
+  const notifyCfg = () => {
+    CXP.cfgListeners.forEach((fn) => { try { fn(CXP.cfg); } catch (_) {} });
+  };
 
   CXP.loadCfg = async () => {
     let saved = null;
@@ -48,6 +58,7 @@
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local' || !changes.cx_cfg) return;
         CXP.cfg = merge(clone(DEFAULTS), changes.cx_cfg.newValue || {});
+        notifyCfg();
         CXP.log('收到配置更新，已热重载');
       });
     }

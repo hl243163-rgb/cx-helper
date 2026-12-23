@@ -8,9 +8,10 @@
 
   const LIST_SELECTORS = '.questionLi, .TiMu, .mark_item, .queDetail, .subject_describe';
 
-  const ANSWER_RE = /正确答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}|对|错|正确|错误|√|×|true|false)/g;
+  const ANSWER_CHOICE_RE = /正确答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}(?![A-Za-z0-9_])|对|错|正确|错误|√|×|true|false)(?![A-Za-z0-9_])/i;
+  const ANSWER_TEXT_RE = /正确答案\s*[:：]\s*([^\n]+?)(?=\s*(?:我的答案|答案解析|解析|本题得分|得分|批语|评语|教师评语|学生答案)|$)/;
 
-  const MY_ANSWER_RE = /我的答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}|对|错|正确|错误|√|×)/;
+  const MY_ANSWER_RE = /我的答案\s*[:：]?\s*([A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h]){0,7}(?![A-Za-z0-9_])|对|错|正确|错误|√|×|true|false)(?![A-Za-z0-9_])/i;
 
   const KEY_BATCH = 'cx_batch';
   const KEY_TODO = 'cx_todo';
@@ -20,9 +21,19 @@
     if (!v) return '';
     const letters = v.toUpperCase().replace(/[\s,，、;；]+/g, '');
     if (/^[A-H]{1,8}$/.test(letters)) return letters;
-    if (/(正确|对|√|TRUE)/i.test(v)) return '对';
-    if (/(错误|错|×|FALSE)/i.test(v)) return '错';
+    if (/^(?:正确|对|√|TRUE)$/i.test(v)) return '对';
+    if (/^(?:错误|错|×|FALSE)$/i.test(v)) return '错';
     return v;
+  };
+
+  const extractBlankAnswer = (raw) => {
+    let s = String(raw || '').trim();
+    if (!s || s.length > 200) return '';
+    // 多空格式：(1) 原子性 (2) 一致性 或 第一空：80 第二空：443 → 原子性|一致性
+    const marked = s.split(/(?:第[一二三四五六七八九十\d]+空\s*[:：]?|\(\d+\)\s*|（\d+）\s*)/).map((x) => x.trim()).filter(Boolean);
+    if (marked.length > 1) return marked.join('|');
+    s = s.replace(/^(?:第[一二三四五六七八九十\d]+空\s*[:：]?|\(\d+\)\s*|（\d+）\s*)/, '').trim();
+    return s;
   };
 
   const inferType = (rawTitle) => {
@@ -51,10 +62,12 @@
   /* ---------------- 待办（未批改页面） ---------------- */
   const todo = (C.todo = {
     list: [],
+    loaded: false,
 
     async load() {
       const s = await CXP.store.get(KEY_TODO);
       this.list = Array.isArray(s) ? s : [];
+      this.loaded = true;
       return this.list;
     },
 
@@ -63,6 +76,7 @@
     },
 
     async add(url, info) {
+      await this.load();
       const key = pageKey(url);
       if (!key) return false;
       const exist = this.list.find((t) => t.key === key);
@@ -85,6 +99,7 @@
     },
 
     async remove(url) {
+      await this.load();
       const key = pageKey(url);
       const before = this.list.length;
       this.list = this.list.filter((t) => t.key !== key);
@@ -94,16 +109,15 @@
 
     async clear() {
       this.list = [];
+      this.loaded = true;
       await this.save();
       CXP.log('待办已清空');
     }
   });
 
   /* ---------------- 单页抽取 ---------------- */
-  C.extract = () => {
-    const nodes = CXP.qa(LIST_SELECTORS);
-    const out = [];
-    const seen = new Set();
+  const extractFromDoc = (doc, seen, out) => {
+    const nodes = CXP.qa(LIST_SELECTORS, doc).filter((el) => !CXP.inPanel(el));
 
     nodes.forEach((li) => {
       const titleEl = CXP.q('.Zy_TItle, .mark_name, .timu, h3', li);
@@ -112,12 +126,21 @@
       if (!title || title.length < 4) return;
 
       const body = CXP.text(li);
+      const type = inferType(raw);
 
-      ANSWER_RE.lastIndex = 0;
-      const m = ANSWER_RE.exec(body);
-      if (!m) return;
-
-      const answer = normalizeAnswer(m[1]);
+      let answer = '';
+      const mc = body.match(ANSWER_CHOICE_RE);
+      if (mc && type !== '填空' && type !== '简答') {
+        answer = normalizeAnswer(mc[1]);
+      } else {
+        const mt = body.match(ANSWER_TEXT_RE);
+        if (mt && mt[1]) {
+          const cleaned = extractBlankAnswer(mt[1]);
+          answer = (type === '填空' || type === '简答') ? cleaned : normalizeAnswer(cleaned);
+        } else if (mc) {
+          answer = normalizeAnswer(mc[1]);
+        }
+      }
       if (!answer) return;
 
       const key = CXP.norm(title);
@@ -129,11 +152,29 @@
       out.push({
         q: title,
         answer: answer,
-        type: inferType(raw),
+        type: type,
         mine: my ? normalizeAnswer(my[1]) : ''
       });
     });
+  };
 
+  C.extract = (rootDoc, opts) => {
+    const out = [];
+    const seen = new Set();
+    const shallow = !!(opts && opts.shallow);
+    const walk = (doc, depth) => {
+      if (!doc || depth > 3) return;
+      extractFromDoc(doc, seen, out);
+      if (shallow || out.length) return;
+      const frames = CXP.qa('iframe', doc);
+      for (let i = 0; i < frames.length; i++) {
+        try {
+          const childDoc = frames[i].contentDocument;
+          if (childDoc && childDoc !== doc) walk(childDoc, depth + 1);
+        } catch (_) {}
+      }
+    };
+    walk(rootDoc || document, 0);
     return out;
   };
 
@@ -141,20 +182,30 @@
 
   /**
    * 采集并入库
-   * @param {{silent?:boolean}} [opts] silent=true 时不打「没有答案」的告警（批量模式自己汇总）
+   * @param {{silent?:boolean, fromBroadcast?:boolean}} [opts] silent=true 时不打「没有答案」的告警（批量模式自己汇总）
    * @returns {Promise<number>} 入库条数
    */
   C.run = async (opts) => {
     const silent = !!(opts && opts.silent);
-    const items = C.extract();
+    const fromBroadcast = !!(opts && opts.fromBroadcast);
+    const items = C.extract(document, { shallow: fromBroadcast });
 
     if (!items.length) {
       if (looksLikeWorkPage()) {
         await todo.add(location.href, { title: document.title, course: CXP.courseName() });
-      } else if (!silent) {
-        CXP.log('本页不是作业/测验页，也没有「正确答案」可采', 'warn');
+        if (!silent) CXP.log('本页未识别到「正确答案」，跳过（未批改页面已记入待办）', 'warn');
+        return 0;
       }
-      if (!silent) CXP.log('本页未识别到「正确答案」，跳过（未批改页面已记入待办）', 'warn');
+      if (fromBroadcast) {
+        if (window.top === window && !CXP.qa('iframe').length && !silent) {
+          CXP.log('本页不是作业/测验页，也没有「正确答案」可采', 'warn');
+        }
+        return 0;
+      }
+      if (!silent) {
+        CXP.log('本页不是作业/测验页，也没有「正确答案」可采', 'warn');
+        CXP.log('本页未识别到「正确答案」，跳过（未批改页面已记入待办）', 'warn');
+      }
       return 0;
     }
 
@@ -164,7 +215,7 @@
 
     for (let i = 0; i < items.length; i++) {
       const r = await CXP.bank.record(items[i].q, items[i].answer, items[i].type, course, { force: true, source: 'collect' });
-      if (r === 'conflict') conflicted++;
+      if (r === 'updated') conflicted++;
       changed++;
     }
 

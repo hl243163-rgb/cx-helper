@@ -103,30 +103,37 @@
     if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
     if (d.cmd === 'solve' && CXP.quiz) CXP.quiz.runNow();
     if (d.cmd === 'submit' && CXP.quiz) CXP.quiz.submitNow();
+    if (d.cmd === 'collect' && CXP.collector) {
+      const p = CXP.collector.run({ fromBroadcast: true });
+      if (p && typeof p.catch === 'function') p.catch((e) => CXP.log('采集异常：' + e.message, 'error'));
+    }
     if (d.cmd === 'scan' && CXP.reader) { try { CXP.reader.scan(); } catch (_) {} }
   });
 
-  /* 来自设置页的指令（批量采集 / 立即答题） */
+  /* 来自设置页的指令（只在顶层响应，避免多 iframe 竞态抢答） */
   try {
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         if (!msg || !msg.type) return;
-        if (!CXP.collector) return;
+        if (window.top !== window) return;
 
         if (msg.type === 'cx_batch_start') {
+          if (!CXP.collector) { respond({ ok: false, error: '采集模块未加载' }); return true; }
           CXP.collector.batch.start().then((n) => respond({ ok: n > 0, n: n })).catch((e) => respond({ ok: false, error: e.message }));
           return true;
         }
         if (msg.type === 'cx_batch_stop') {
+          if (!CXP.collector) { respond({ ok: false, error: '采集模块未加载' }); return true; }
           CXP.collector.batch.stop().then(() => respond({ ok: true })).catch(() => respond({ ok: false }));
           return true;
         }
         if (msg.type === 'cx_quiz_run') {
-          if (CXP.quiz) CXP.quiz.runNow();
+          CXP.broadcast({ type: 'cmd', cmd: 'solve' });
           respond({ ok: true });
           return true;
         }
         if (msg.type === 'cx_todo_retry') {
+          if (!CXP.collector) { respond({ ok: false, error: '采集模块未加载' }); return true; }
           CXP.collector.batch.retryTodo()
             .then((n) => respond({ ok: n > 0, n: n }))
             .catch((e) => respond({ ok: false, error: e.message }));
