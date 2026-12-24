@@ -5,12 +5,13 @@
 // @supportURL   https://github.com/hl243163-rgb/cx-helper/issues
 // @author       xeit
 // @license      MIT
-// @version      1.5.3
+// @version      1.5.4
 // @description  xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。
 // @match        *://*.chaoxing.com/*
-// @match        *://*.edu.cn/*
+// @match        *://*.fanya.chaoxing.com/*
 // @run-at       document-idle
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
 // ==/UserScript==
 
 (function () {
@@ -33,10 +34,59 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.5.3';
+  CXP.VERSION = '1.5.4';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
+
+  const TRUSTED_HOST_RE = /(?:^|\.)chaoxing\.com$/i;
+  const ALLOWED_STATUS_KEYS = new Set(['video', 'exam', 'batch']);
+  CXP.ALLOWED_STATUS_KEYS = ['video', 'exam', 'batch'];
+
+  CXP.isHttpUrl = (href) => {
+    try {
+      const u = new URL(String(href || '').trim());
+      return u.protocol === 'https:' || u.protocol === 'http:';
+    } catch (_) {
+      return false;
+    }
+  };
+
+  CXP.isChaoxingUrl = (href) => {
+    try {
+      const u = new URL(String(href || '').trim());
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      return TRUSTED_HOST_RE.test(u.hostname);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  CXP.isTrustedOrigin = (origin) => {
+    if (!origin || origin === 'null') return false;
+    try {
+      const u = new URL(String(origin));
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      return TRUSTED_HOST_RE.test(u.hostname);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  CXP.isDescendantWindow = (rootWin, targetWin, depth) => {
+    const d = depth || 0;
+    if (!rootWin || !targetWin || d > 8) return false;
+    let len = 0;
+    try { len = rootWin.frames.length; } catch (_) { return false; }
+    for (let i = 0; i < len; i++) {
+      let child = null;
+      try { child = rootWin.frames[i]; } catch (_) { continue; }
+      if (!child) continue;
+      if (child === targetWin) return true;
+      if (CXP.isDescendantWindow(child, targetWin, d + 1)) return true;
+    }
+    return false;
+  };
 
   /* 扩展身份在脚本加载时就记住：之后即使扩展被 reload 导致上下文失效，
      extId 仍然可用，用来拼 chrome-extension:// 地址开设置页。 */
@@ -50,17 +100,39 @@
     try { return window.top === window; } catch (_) { return false; }
   };
 
+  const resolveTopOrigin = () => {
+    try {
+      const o = window.top && window.top.location && window.top.location.origin;
+      if (o && o !== 'null' && (CXP.isTrustedOrigin(o) || o === location.origin)) return o;
+    } catch (_) {}
+    try {
+      if (typeof document !== 'undefined' && document.referrer) {
+        const o = new URL(document.referrer).origin;
+        if (CXP.isTrustedOrigin(o)) return o;
+      }
+    } catch (_) {}
+    return '';
+  };
+
   CXP.toTop = (msg) => {
     try {
-      if (!msg) return;
+      if (!msg || typeof msg !== 'object') return;
       if (isTop()) {
         if (msg.type === 'status') {
+          if (!ALLOWED_STATUS_KEYS.has(msg.key)) return;
           CXP.status[msg.key] = msg.value;
           if (CXP.panel && CXP.panel.setStatus) CXP.panel.setStatus(msg.key, msg.value);
         }
         return;
       }
-      window.top.postMessage(Object.assign({ __cxp: 1 }, msg), '*');
+      if (msg.type === 'status' && !ALLOWED_STATUS_KEYS.has(msg.key)) return;
+      if (CXP.hasExt) {
+        void CXP.send({ type: 'cx_frame_to_top', payload: msg });
+        return;
+      }
+      const targetOrigin = resolveTopOrigin();
+      if (!targetOrigin) return;
+      window.top.postMessage(Object.assign({ __cxp: 1 }, msg), targetOrigin);
     } catch (_) {}
   };
 
@@ -209,9 +281,13 @@
     return null;
   };
 
-  /* ---------------- 存储（扩展 / userscript 双兼容） ---------------- */
+  /* ---------------- 存储（扩展 / GM_* 油猴沙箱 / 本地降级） ---------------- */
   const hasExtStorage = () => {
-    try { return typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local; } catch (_) { return false; }
+    try { return typeof chrome !== 'undefined' && !!(chrome.storage && chrome.storage.local); } catch (_) { return false; }
+  };
+
+  const hasGmStorage = () => {
+    try { return typeof GM_getValue === 'function' && typeof GM_setValue === 'function'; } catch (_) { return false; }
   };
 
   CXP.store = {
@@ -221,14 +297,37 @@
     },
     getMany(keys) {
       return new Promise((resolve) => {
-        if (hasExtStorage()) {
+        if (CXP.hasExt || hasExtStorage()) {
           try {
             chrome.storage.local.get(keys, (res) => {
-              if (chrome.runtime.lastError) resolve({});
-              else resolve(res || {});
+              const err = chrome.runtime && chrome.runtime.lastError;
+              if (err) {
+                const msg = String(err.message || err);
+                if (/invalidated/i.test(msg)) CXP.markStale(msg);
+                resolve({});
+                return;
+              }
+              resolve(res || {});
             });
             return;
-          } catch (_) {}
+          } catch (e) {
+            const msg = String((e && e.message) || e);
+            if (/invalidated/i.test(msg) || CXP.ensureFresh().stale) CXP.markStale(msg);
+            resolve({});
+            return;
+          }
+        }
+        if (hasGmStorage()) {
+          resolve(Object.fromEntries(keys.map((key) => {
+            try {
+              const raw = GM_getValue(key, null);
+              if (raw == null) return [key, null];
+              return [key, typeof raw === 'string' ? JSON.parse(raw) : raw];
+            } catch (_) {
+              return [key, null];
+            }
+          })));
+          return;
         }
         resolve(Object.fromEntries(keys.map((key) => {
           try { return [key, JSON.parse(localStorage.getItem(key) || 'null')]; }
@@ -238,14 +337,42 @@
     },
     set(key, value) {
       return new Promise((resolve) => {
-        if (hasExtStorage()) {
+        if (CXP.hasExt || hasExtStorage()) {
           try {
-            chrome.storage.local.set({ [key]: value }, () => resolve(true));
+            chrome.storage.local.set({ [key]: value }, () => {
+              const err = chrome.runtime && chrome.runtime.lastError;
+              if (err) {
+                const msg = String(err.message || err);
+                if (/invalidated/i.test(msg)) CXP.markStale(msg);
+                else CXP.log('存储写入失败（' + key + '）：' + msg, 'error');
+                resolve(false);
+                return;
+              }
+              resolve(true);
+            });
             return;
-          } catch (_) {}
+          } catch (e) {
+            const msg = String((e && e.message) || e);
+            CXP.markStale(msg);
+            resolve(false);
+            return;
+          }
         }
-        try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
-        resolve(true);
+        if (hasGmStorage()) {
+          try {
+            GM_setValue(key, JSON.stringify(value));
+            resolve(true);
+          } catch (_) {
+            resolve(false);
+          }
+          return;
+        }
+        try {
+          localStorage.setItem(key, JSON.stringify(value));
+          resolve(true);
+        } catch (_) {
+          resolve(false);
+        }
       });
     }
   };
@@ -320,19 +447,50 @@
 
   /* ---------------- 跨 frame 广播 ---------------- */
   CXP.broadcast = (msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    if (CXP.hasExt) {
+      void CXP.send({ type: 'cx_frame_broadcast', payload: msg });
+      return;
+    }
+    if (msg.type === 'cmd' && typeof CXP._dispatchCmd === 'function') {
+      try { CXP._dispatchCmd(msg); } catch (_) {}
+    }
     const payload = Object.assign({ __cxp: 1 }, msg);
-    const walk = (win, depth) => {
-      if (depth > 8) return;
-      try { win.postMessage(payload, '*'); } catch (_) {}
-      let len = 0;
-      try { len = win.frames.length; } catch (_) { return; }
-      for (let i = 0; i < len; i++) {
-        let child = null;
-        try { child = win.frames[i]; } catch (_) { continue; }
-        if (child) walk(child, depth + 1);
+    const seen = new Set();
+    const walkDoc = (doc, depth) => {
+      if (!doc || depth > 8) return;
+      const frames = CXP.qa('iframe', doc);
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i];
+        let win = null;
+        try { win = frame.contentWindow; } catch (_) { continue; }
+        if (!win || win === window || seen.has(win)) continue;
+        seen.add(win);
+
+        let targetOrigin = '';
+        let childDoc = null;
+        try {
+          const o = win.location && win.location.origin;
+          if (o && o !== 'null' && (CXP.isTrustedOrigin(o) || o === location.origin)) {
+            targetOrigin = o;
+            childDoc = frame.contentDocument || null;
+          }
+        } catch (_) {}
+
+        if (!targetOrigin && frame.src) {
+          try {
+            const o = new URL(frame.src, location.href).origin;
+            if (o && o !== 'null' && (CXP.isTrustedOrigin(o) || o === location.origin)) targetOrigin = o;
+          } catch (_) {}
+        }
+
+        if (targetOrigin) {
+          try { win.postMessage(payload, targetOrigin); } catch (_) {}
+        }
+        if (childDoc && childDoc !== doc) walkDoc(childDoc, depth + 1);
       }
     };
-    try { walk(window.top, 0); } catch (_) { walk(window, 0); }
+    try { walkDoc(document, 0); } catch (_) {}
   };
 
   const GENERIC_COURSE_TITLE = /^(?:做作业|测验|作业|考试|视频|视频播放|学习通|超星|超星学习通|章节测试|章节测验|查看作业|查看考试|任务点|任务点学习|学生学习|课程学习|Untitled)$/i;
@@ -527,8 +685,22 @@
     return base;
   };
 
+  const sanitizeForContent = (c) => {
+    if (!c || typeof c !== 'object') return c;
+    if (CXP.hasExt) {
+      if (c.ai && typeof c.ai === 'object') {
+        c.ai.hasKey = !!(c.ai.hasKey || String(c.ai.apiKey || '').trim());
+        c.ai.apiKey = '';
+      }
+      if (c.tiku && typeof c.tiku === 'object') {
+        c.tiku.headers = '';
+      }
+    }
+    return c;
+  };
+
   CXP.deepMerge = merge;
-  CXP.cfg = merge(clone(DEFAULTS), {});
+  CXP.cfg = sanitizeForContent(merge(clone(DEFAULTS), {}));
   CXP.cfgListeners = CXP.cfgListeners || [];
   CXP.onCfgChange = (fn) => {
     if (typeof fn !== 'function') return () => {};
@@ -542,13 +714,15 @@
   CXP.loadCfg = async () => {
     let saved = null;
     try { saved = await CXP.store.get('cx_cfg'); } catch (_) {}
-    CXP.cfg = merge(clone(DEFAULTS), saved || {});
+    CXP.cfg = sanitizeForContent(merge(clone(DEFAULTS), saved || {}));
     return CXP.cfg;
   };
 
   CXP.saveCfg = async () => {
     try {
-      await CXP.store.set('cx_cfg', CXP.cfg);
+      const toSave = sanitizeForContent(clone(CXP.cfg));
+      const ok = await CXP.store.set('cx_cfg', toSave);
+      if (!ok) CXP.log('保存配置失败', 'warn');
     } catch (_) {
       CXP.log('保存配置失败', 'warn');
     }
@@ -559,7 +733,7 @@
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local' || !changes.cx_cfg) return;
-        CXP.cfg = merge(clone(DEFAULTS), changes.cx_cfg.newValue || {});
+        CXP.cfg = sanitizeForContent(merge(clone(DEFAULTS), changes.cx_cfg.newValue || {}));
         notifyCfg();
         CXP.log('收到配置更新，已热重载');
       });
@@ -593,6 +767,16 @@
     course: String(it.course || '').trim(),
     source: it.source || 'import',
     t: it.t || Date.now()
+  });
+
+  /** 落盘/导出时剥离运行期缓存字段 _k，显著节省存储空间 */
+  const serializeItem = (it) => ({
+    q: it.q,
+    answer: it.answer,
+    type: it.type || '',
+    course: it.course || '',
+    source: it.source || 'import',
+    t: it.t || 0
   });
 
   const bank = (CXP.bank = {
@@ -639,20 +823,32 @@
 
     async persist() {
       this.revision++;
-      await CXP.store.set(KEY_BANK, { version: 3, updated: Date.now(), items: this.items });
+      const ok = await CXP.store.set(KEY_BANK, {
+        version: 3,
+        updated: Date.now(),
+        items: this.items.map(serializeItem)
+      });
+      if (!ok) CXP.log('题库落盘失败（可能超出存储配额或扩展上下文失效）', 'error');
+      return ok;
     },
 
     async persistPending() {
-      await CXP.store.set(KEY_PENDING, this.pending.slice(-500));
+      const ok = await CXP.store.set(KEY_PENDING, this.pending.slice(-500));
+      if (!ok) CXP.log('待补清单落盘失败', 'warn');
+      return ok;
     },
 
     async persistDisabled() {
       this.revision++;
-      await CXP.store.set(KEY_OFF, this.disabled);
+      const ok = await CXP.store.set(KEY_OFF, this.disabled);
+      if (!ok) CXP.log('课程停用状态落盘失败', 'warn');
+      return ok;
     },
 
     async persistConflicts() {
-      await CXP.store.set(KEY_CONFLICT, this.conflicts.slice(-300));
+      const ok = await CXP.store.set(KEY_CONFLICT, this.conflicts.slice(-300));
+      if (!ok) CXP.log('冲突清单落盘失败', 'warn');
+      return ok;
     },
 
     /* ---------------- 课程维度 ---------------- */
@@ -761,7 +957,21 @@
       CXP.log('题库冲突：' + q.slice(0, 24) + '… 旧「' + entry.oldAnswer + '」新「' + entry.newAnswer + '」', 'warn');
     },
 
-    async resolveConflict(index, useNew) {
+    conflictKey(c) {
+      if (!c) return '';
+      return CXP.norm(c.q) + '\0' + canon(c.newAnswer);
+    },
+
+    async resolveConflict(target, useNew) {
+      let index = -1;
+      if (typeof target === 'number') {
+        index = target;
+      } else if (typeof target === 'string') {
+        index = this.conflicts.findIndex((c) => this.conflictKey(c) === target);
+      } else if (target && typeof target === 'object') {
+        const want = this.conflictKey(target);
+        index = this.conflicts.findIndex((c) => this.conflictKey(c) === want);
+      }
       const c = this.conflicts[index];
       if (!c) return false;
       if (useNew) {
@@ -807,6 +1017,7 @@
     async record(question, answer, type, course, opts) {
       const key = CXP.norm(question);
       if (!key) return 'same';
+      const defer = !!(opts && opts.deferPersist);
       const exist = this.items.find((it) => keyOf(it) === key);
 
       if (exist) {
@@ -815,13 +1026,13 @@
 
         if (sameAnswer(exist.answer, answer)) {
           exist.answer = String(answer);
-          await this.persist();
+          if (!defer) await this.persist();
           return 'same';
         }
 
         if (opts && opts.force) {
           exist.answer = String(answer);
-          await this.persist();
+          if (!defer) await this.persist();
           return 'updated';
         }
 
@@ -838,7 +1049,7 @@
       const item = normalize({ q: question, answer: answer, type: type || '', course: course || '', source: (opts && opts.source) || 'auto' });
       keyOf(item);
       this.items.push(item);
-      await this.persist();
+      if (!defer) await this.persist();
       return 'added';
     },
 
@@ -916,10 +1127,20 @@
       let conflicts = 0;
       const newConflicts = [];
 
+      const byKey = new Map();
+      for (let i = 0; i < bank.items.length; i++) {
+        const k = keyOf(bank.items[i]);
+        if (k && !byKey.has(k)) byKey.set(k, bank.items[i]);
+      }
+      const conflictKeys = new Set();
+      for (let i = 0; i < bank.conflicts.length; i++) {
+        conflictKeys.add(bank.conflictKey(bank.conflicts[i]));
+      }
+
       items.forEach((it) => {
         const key = CXP.norm(it.q);
         if (!key) return;
-        const exist = bank.items.find((x) => keyOf(x) === key);
+        const exist = byKey.get(key);
 
         if (exist) {
           const newAnswer = String(it.answer).trim();
@@ -937,8 +1158,9 @@
             return;
           }
 
-          const dup = bank.conflicts.some((c) => CXP.norm(c.q) === key && canon(c.newAnswer) === canon(newAnswer));
-          if (!dup) {
+          const ck = key + '\0' + canon(newAnswer);
+          if (!conflictKeys.has(ck)) {
+            conflictKeys.add(ck);
             newConflicts.push({
               q: exist.q || it.q,
               course: exist.course || it.course || '',
@@ -955,6 +1177,7 @@
         const item = normalize(it);
         keyOf(item);
         bank.items.push(item);
+        byKey.set(key, item);
         added++;
       });
 
@@ -974,9 +1197,9 @@
     },
 
     exportJson(course) {
-      const items = course === undefined
+      const items = (course === undefined
         ? this.items
-        : this.items.filter((it) => (it.course || '') === course);
+        : this.items.filter((it) => (it.course || '') === course)).map(serializeItem);
       return JSON.stringify({
         version: 3,
         course: course === undefined ? undefined : (course || '未分类'),
@@ -2797,6 +3020,7 @@
     },
 
     async add(url, info) {
+      if (!CXP.isChaoxingUrl(url)) return false;
       await this.load();
       const key = pageKey(url);
       if (!key) return false;
@@ -2935,10 +3159,11 @@
     let conflicted = 0;
 
     for (let i = 0; i < items.length; i++) {
-      const r = await CXP.bank.record(items[i].q, items[i].answer, items[i].type, course, { force: true, source: 'collect' });
+      const r = await CXP.bank.record(items[i].q, items[i].answer, items[i].type, course, { force: true, source: 'collect', deferPersist: true });
       if (r === 'updated') conflicted++;
       changed++;
     }
+    if (changed) await CXP.bank.persist();
 
     await todo.remove(location.href);
 
@@ -2978,8 +3203,7 @@
 
       CXP.qa(sel).forEach((a) => {
         const href = a.href || '';
-        if (!/^https?:/.test(href)) return;
-        if (!/chaoxing\.com|\.edu\.cn/.test(href)) return;
+        if (!CXP.isChaoxingUrl(href)) return;
         if (seen.has(href)) return;
         seen.add(href);
         out.push(href);
@@ -3036,7 +3260,11 @@
         CXP.log('待办里没有页面', 'warn');
         return 0;
       }
-      const urls = todo.list.map((t) => t.url).slice(0, Number(CXP.cfg.collector.batchMaxPages) || 60);
+      const urls = todo.list.map((t) => t.url).filter(CXP.isChaoxingUrl).slice(0, Number(CXP.cfg.collector.batchMaxPages) || 60);
+      if (!urls.length) {
+        CXP.log('待办里没有有效的学习通链接', 'warn');
+        return 0;
+      }
       await this.save({
         urls: urls,
         i: 0,
@@ -3065,6 +3293,11 @@
       if (st.i >= st.urls.length) { await this.finish(st); return; }
 
       const target = st.urls[st.i];
+      if (!CXP.isChaoxingUrl(target)) {
+        CXP.log('批量采集队列包含无效链接，已自动中止', 'error');
+        await this.clear();
+        return;
+      }
       if (!this.samePage(target)) {
         if (CXP.cooldown('batch-idle', 60000)) {
           CXP.log('批量采集待续：当前页不在队列里，回到列表页重开或手动打开下一个回看页', 'warn');
@@ -3089,8 +3322,14 @@
       CXP.toTop({ type: 'status', key: 'batch', value: { total: st.urls.length, i: st.i, added: st.added, todo: todo.list.length } });
 
       if (st.i < st.urls.length) {
+        const nextUrl = st.urls[st.i];
+        if (!CXP.isChaoxingUrl(nextUrl)) {
+          CXP.log('下一条队列链接无效，已停止批量采集', 'error');
+          await this.clear();
+          return;
+        }
         await CXP.sleep(700);
-        location.href = st.urls[st.i];
+        location.href = nextUrl;
       } else {
         await this.finish(st);
       }
@@ -3106,7 +3345,7 @@
         CXP.log('待办重跑结束，剩余待办 ' + todo.list.length + ' 个', 'info');
         return;
       }
-      if (st.listUrl && location.href !== st.listUrl) {
+      if (st.listUrl && CXP.isChaoxingUrl(st.listUrl) && location.href !== st.listUrl) {
         await CXP.sleep(700);
         location.href = st.listUrl;
       }
@@ -3660,14 +3899,26 @@
     t[last] = val;
   };
 
+  const ALLOWED_STATUS_KEYS = new Set(['video', 'exam', 'batch']);
+  let statusTimer = 0;
+  let batchTimer = 0;
+
+  const stopPanelTimers = () => {
+    if (statusTimer) { clearInterval(statusTimer); statusTimer = 0; }
+    if (batchTimer) { clearInterval(batchTimer); batchTimer = 0; }
+  };
+
   P.push = (line) => {
-    if (!line || !P.logEl) return;
-    P.lines.push(line);
+    if (!line || typeof line !== 'object' || line.msg == null || !P.logEl) return;
+    const level = line.level === 'warn' || line.level === 'error' ? line.level : 'info';
+    const ts = Number.isFinite(Number(line.t)) ? Number(line.t) : Date.now();
+    const safeLine = { t: ts, level, msg: String(line.msg) };
+    P.lines.push(safeLine);
     if (P.lines.length > 120) P.lines.shift();
 
-    const row = mk('div', line.level === 'warn' ? 'warn' : line.level === 'error' ? 'error' : '');
-    const time = new Date(line.t).toTimeString().slice(0, 8);
-    row.innerHTML = '<span class="time">' + time + '</span>' + String(line.msg)
+    const row = mk('div', level === 'warn' ? 'warn' : level === 'error' ? 'error' : '');
+    const time = new Date(ts).toTimeString().slice(0, 8);
+    row.innerHTML = '<span class="time">' + time + '</span>' + safeLine.msg
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     P.logEl.appendChild(row);
     while (P.logEl.children.length > 60) P.logEl.removeChild(P.logEl.firstChild);
@@ -3675,6 +3926,7 @@
   };
 
   P.setStatus = (key, value) => {
+    if (!ALLOWED_STATUS_KEYS.has(key)) return;
     P.remote[key] = value;
   };
 
@@ -3739,7 +3991,7 @@
         const p = pending[P.reviewCursor % pending.length];
         P.reviewCursor = (P.reviewCursor + 1) % pending.length;
         CXP.broadcast({ type: 'cmd', cmd: 'scroll', idx: p.i });
-        renderReview(true);
+        renderReview();
       });
 
       const markBtn = mk('button', 'mini' + (P.marked ? ' on' : ''));
@@ -3750,7 +4002,7 @@
         P.marked = !P.marked;
         if (P.marked) CXP.broadcast({ type: 'cmd', cmd: 'mark', idx: pending.map((p) => p.i) });
         else CXP.broadcast({ type: 'cmd', cmd: 'unmark' });
-        renderReview(true);
+        renderReview();
       });
 
       tools.appendChild(nextBtn);
@@ -3808,37 +4060,43 @@
     P.staleShown = false;
   };
 
-  /* ---------------- 打开设置页：优先直接开标签页，不依赖后台 ---------------- */
+  /* ---------------- 打开设置页：统一走后台扩展消息（不再暴露 popup 到 web_accessible_resources） ---------------- */
   const openSettings = () => {
     CXP.log('正在打开设置页…');
-    const url = CXP.settingsUrl();
-    if (!url) {
-      CXP.log('拿不到扩展地址：可能已被卸载，或当前是 userscript 模式', 'error');
+    if (!CXP.hasExt) {
+      CXP.log('当前为 userscript 模式，设置页仅在浏览器扩展模式下可用', 'warn');
       return;
     }
 
-    // 同步 window.open 能保住用户手势，也不会被 service worker 未唤醒拖住
-    let win = null;
-    try { win = window.open(url, '_blank'); } catch (_) {}
-    if (win) {
-      CXP.log('设置页已在新标签页打开');
-      return;
-    }
-
-    // 被弹窗拦截时再交给后台
     CXP.send({ type: 'cx_open_options' }).then((res) => {
       if (res && res.ok) {
-        CXP.log('设置页已通过后台打开');
+        CXP.log('设置页已打开');
         return;
       }
       const fresh = CXP.ensureFresh();
-      if (fresh.stale) showStale(fresh.reason);
-      CXP.log('设置页打不开。手动方式：扩展图标 → 右键 →「选项」；或把下面地址粘到地址栏：' + url, 'error');
+      if (fresh.stale) {
+        showStale(fresh.reason);
+        stopPanelTimers();
+      }
+      CXP.log('设置页打不开。请先按 F5 刷新页面，或右键扩展图标 →「选项」打开设置页', 'error');
+    }).catch(() => {
+      CXP.log('设置页打开失败，请右键扩展图标 →「选项」', 'error');
     });
   };
 
   const refreshStatus = () => {
     if (!P.statusEl) return;
+
+    const fresh = CXP.ensureFresh();
+    if (fresh.stale) {
+      showStale(fresh.reason);
+      stopPanelTimers();
+    } else if (CXP.health && CXP.health.stale) {
+      showStale(CXP.health.reason);
+      stopPanelTimers();
+    } else if (P.staleShown) {
+      hideStale();
+    }
 
     const v = P.remote.video;
     const kind = CXP.kindName(CXP.pageKind());
@@ -3870,16 +4128,13 @@
 
     P.statusEl.textContent = text;
     renderReview();
-
-    const fresh = CXP.ensureFresh();
-    if (fresh.stale) showStale(fresh.reason);
-    else if (CXP.health && CXP.health.stale) showStale(CXP.health.reason);
-    else if (P.staleShown) hideStale();
   };
 
   /* ---------------- 批量采集按钮 ---------------- */
   const updateBatchLabel = async () => {
     if (!P.root || !CXP.collector) return;
+    if (CXP.health && CXP.health.stale) { stopPanelTimers(); return; }
+    if (!CXP.cfg || !CXP.cfg.enabled) return;
     const btn = P.root.querySelector('#cxp-batch');
     if (!btn) return;
     let st = null;
@@ -3926,7 +4181,7 @@
     P.root = root;
     P.logEl = root.querySelector('.cxp-log');
     P.statusEl = root.querySelector('.cxp-status');
-    Object.assign(P.remote, CXP.status || {});
+    Object.keys(CXP.status || {}).forEach((k) => P.setStatus(k, CXP.status[k]));
 
     renderChips();
     refreshStatus();
@@ -4020,8 +4275,8 @@
     /* 日志与定时刷新 */
     CXP.onLog((line) => P.push(line));
     CXP.logs.slice(-20).forEach((line) => P.push(line));
-    setInterval(refreshStatus, 900);
-    setInterval(updateBatchLabel, 3000);
+    statusTimer = setInterval(refreshStatus, 900);
+    batchTimer = setInterval(updateBatchLabel, 3000);
     updateBatchLabel();
 
     /* Alt + X 显隐 */
@@ -4031,13 +4286,19 @@
       }
     });
 
-    /* 接收子 frame 的日志 / 状态 */
-    window.addEventListener('message', (e) => {
-      const d = e.data;
-      if (!d || d.__cxp !== 1) return;
-      if (d.type === 'log') P.push(d.line);
-      else if (d.type === 'status') P.setStatus(d.key, d.value);
-    });
+    /* 非扩展模式（userscript）才通过严格校验的 postMessage 接收子 frame 日志/状态；
+       扩展模式通过 boot.js 的 cx_top_relay 隔离世界消息接收。 */
+    if (!CXP.hasExt) {
+      window.addEventListener('message', (e) => {
+        const d = e.data;
+        if (!d || d.__cxp !== 1) return;
+        if (!e.source || e.source === window) return;
+        if (!CXP.isTrustedOrigin(e.origin)) return;
+        if (!CXP.isDescendantWindow(window, e.source)) return;
+        if (d.type === 'log') P.push(d.line);
+        else if (d.type === 'status' && ALLOWED_STATUS_KEYS.has(d.key)) P.setStatus(d.key, d.value);
+      });
+    }
 
     CXP.log('面板已挂载（Alt+X 显隐）');
   };
@@ -4093,7 +4354,8 @@
 
   /* AI 兜底配置体检：开了 AI 却没填 Key 是最常见的"答不出来"原因 */
   if (CXP.cfg.ai && CXP.cfg.ai.enabled) {
-    if (!String(CXP.cfg.ai.apiKey || '').trim()) {
+    const hasKey = !!(CXP.cfg.ai.hasKey || String(CXP.cfg.ai.apiKey || '').trim());
+    if (!hasKey) {
       CXP.log('AI 已开启但 API Key 为空：题目只会在本地题库/外部题库里找，未命中就直接跳过。' +
         '去设置页填 Key（DeepSeek: https://api.deepseek.com/v1 + deepseek-chat）', 'error');
     } else if (CXP.cfg.bank && CXP.cfg.bank.enabled !== false) {
@@ -4104,70 +4366,131 @@
     CXP.log('AI 兜底未开启：题库没命中的题会被跳过（设置页可开）', 'warn');
   }
 
+  const timers = [];
+  const stopAllTimers = () => {
+    while (timers.length) clearInterval(timers.pop());
+  };
+  const shouldRun = () => {
+    if (CXP.health && CXP.health.stale) {
+      stopAllTimers();
+      return false;
+    }
+    return !!(CXP.cfg && CXP.cfg.enabled);
+  };
+
   /* 视频循环：1.5s 一次 */
-  setInterval(() => {
+  timers.push(setInterval(() => {
+    if (!shouldRun()) return;
     try {
       const p = CXP.video.tick();
       if (p && typeof p.catch === 'function') p.catch((e) => CXP.log('video 异常：' + e.message, 'error'));
     } catch (e) {
       CXP.log('video 异常：' + e.message, 'error');
     }
-  }, 1500);
+  }, 1500));
 
   /* 文档循环在配置加载后启动，避免已关闭时按默认值翻页。 */
-  setInterval(() => {
+  timers.push(setInterval(() => {
+    if (!shouldRun()) return;
     try { CXP.reader.tick(); } catch (_) {}
-  }, 400);
+  }, 400));
 
   /* 测验循环：2.5s 一次，异步渲染的题型也能捕到 */
-  setInterval(() => {
+  timers.push(setInterval(() => {
+    if (!shouldRun()) return;
     try {
       const p = CXP.quiz.tick();
       if (p && typeof p.catch === 'function') p.catch(() => {});
     } catch (_) {}
-  }, 2500);
+  }, 2500));
 
   /* 章节导航重试循环：2s 一次，只有存在待处理请求时才真正干活 */
-  setInterval(() => {
+  timers.push(setInterval(() => {
+    if (!shouldRun()) return;
     try {
       if (!CXP.nav) return;
       const p = CXP.nav.tick();
       if (p && typeof p.catch === 'function') p.catch(() => {});
     } catch (_) {}
-  }, 2000);
+  }, 2000));
 
   /* 任务点完成监测：PPT/文档/测验类任务点没有"视频播完"事件，
      靠这条循环在所有任务点都显示已完成时切下一节 */
-  setInterval(() => {
+  timers.push(setInterval(() => {
+    if (!shouldRun()) return;
     try {
       if (CXP.nav && CXP.nav.watchDone) CXP.nav.watchDone();
     } catch (_) {}
-  }, 3000);
+  }, 3000));
 
-  /* 顶层指令：切章、复核定位、批量标黄、答题/提交 */
-  window.addEventListener('message', (e) => {
-    const d = e.data;
-    if (!d || d.__cxp !== 1) return;
-    if (d.type !== 'cmd') return;
-    if (d.cmd === 'next' && CXP.nav) CXP.nav.goNext(d.reason || 'remote', { task: d.task });
-    if (d.cmd === 'scroll' && CXP.quiz) CXP.quiz.scrollTo(d.idx);
-    if (d.cmd === 'mark' && CXP.quiz) CXP.quiz.markAll(d.idx || []);
-    if (d.cmd === 'unmark' && CXP.quiz) CXP.quiz.clearMarks();
-    if (d.cmd === 'solve' && CXP.quiz) CXP.quiz.runNow();
-    if (d.cmd === 'submit' && CXP.quiz) CXP.quiz.submitNow();
-    if (d.cmd === 'collect' && CXP.collector) {
-      const p = CXP.collector.run({ fromBroadcast: true });
-      if (p && typeof p.catch === 'function') p.catch((e) => CXP.log('采集异常：' + e.message, 'error'));
+  const ALLOWED_CMDS = new Set(['next', 'scroll', 'mark', 'unmark', 'solve', 'submit', 'collect', 'scan']);
+  const runAsync = (fn, label) => {
+    try {
+      const p = fn();
+      if (p && typeof p.catch === 'function') {
+        p.catch((e) => CXP.log(label + '异常：' + ((e && e.message) || e), 'error'));
+      }
+    } catch (e) {
+      CXP.log(label + '异常：' + ((e && e.message) || e), 'error');
     }
-    if (d.cmd === 'scan' && CXP.reader) { try { CXP.reader.scan(); } catch (_) {} }
-  });
+  };
 
-  /* 来自设置页的指令（只在顶层响应，避免多 iframe 竞态抢答） */
+  const dispatchCmd = (d) => {
+    if (!d || d.type !== 'cmd' || !ALLOWED_CMDS.has(d.cmd)) return;
+    if (d.cmd === 'next' && CXP.nav) runAsync(() => CXP.nav.goNext(d.reason || 'remote', { task: !!d.task }), '切章');
+    else if (d.cmd === 'scroll' && CXP.quiz) runAsync(() => CXP.quiz.scrollTo(d.idx), '定位');
+    else if (d.cmd === 'mark' && CXP.quiz) runAsync(() => CXP.quiz.markAll(Array.isArray(d.idx) ? d.idx : []), '标黄');
+    else if (d.cmd === 'unmark' && CXP.quiz) runAsync(() => CXP.quiz.clearMarks(), '取消标黄');
+    else if (d.cmd === 'solve' && CXP.quiz) runAsync(() => CXP.quiz.runNow(), '答题');
+    else if (d.cmd === 'submit' && CXP.quiz) runAsync(() => CXP.quiz.submitNow(), '提交');
+    else if (d.cmd === 'collect' && CXP.collector) runAsync(() => CXP.collector.run({ fromBroadcast: true }), '采集');
+    else if (d.cmd === 'scan' && CXP.reader) runAsync(() => CXP.reader.scan(), '扫描');
+  };
+  CXP._dispatchCmd = dispatchCmd;
+
+  /* 仅在非扩展模式（Tampermonkey userscript）下启用严格校验的 postMessage 通道；
+     扩展模式全部走隔离世界 chrome.runtime 消息，彻底阻断宿主页面伪造指令。 */
+  if (!CXP.hasExt) {
+    window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (!d || d.__cxp !== 1 || d.type !== 'cmd' || !ALLOWED_CMDS.has(d.cmd)) return;
+      if (!e.source || e.source === window) return;
+      if (!CXP.isTrustedOrigin(e.origin)) return;
+      if (window.top === window) {
+        if (d.cmd !== 'next') return;
+        if (!CXP.isDescendantWindow(window, e.source)) return;
+      } else {
+        if (e.source !== window.top) return;
+      }
+      dispatchCmd(d);
+    });
+  }
+
+  /* 来自扩展后台/设置页的隔离世界指令（校验 sender.id === chrome.runtime.id） */
   try {
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         if (!msg || !msg.type) return;
+        if (!sender || sender.id !== chrome.runtime.id) return;
+
+        if (msg.type === 'cx_cmd_relay') {
+          dispatchCmd(msg.payload);
+          respond({ ok: true });
+          return;
+        }
+
         if (window.top !== window) return;
+
+        if (msg.type === 'cx_top_relay') {
+          const p = msg.payload;
+          if (p && typeof p === 'object') {
+            if (p.type === 'log' && CXP.panel && CXP.panel.push) CXP.panel.push(p.line);
+            else if (p.type === 'status') CXP.toTop(p);
+            else if (p.type === 'cmd' && p.cmd === 'next') dispatchCmd(p);
+          }
+          respond({ ok: true });
+          return;
+        }
 
         if (msg.type === 'cx_batch_start') {
           if (!CXP.collector) { respond({ ok: false, error: '采集模块未加载' }); return true; }
@@ -4207,4 +4530,4 @@
 })();
 
 /* ===================== userscript tail ===================== */
-/* 题库与配置写在 localStorage（cx_bank / cx_cfg / cx_pending），与扩展版互不影响。 */
+/* 题库与配置存储在油猴沙箱 GM_getValue / GM_setValue（与宿主页面 localStorage 隔离）。 */

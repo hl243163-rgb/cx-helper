@@ -793,34 +793,81 @@ check('parsePlain 选项行 A:/B: 不干扰后续明确答案行',
   }
 }
 
-/* 11) background.js 独立 VM 自检：AI 响应解析 + 外部题库提取 + baseUrl 规范化 */
+/* 11) background.js 独立 VM 自检：AI 响应解析 + 外部题库提取 + baseUrl 规范化 + 安全守卫 */
 {
+  let bg = null;
+  let onMessageCb = null;
   const bgSandbox = {
+    __cxBgTestHook: (api) => { bg = api; },
     importScripts: (rel) => {
       const p = path.join(ROOT, 'src', rel);
       vm.runInContext(fs.readFileSync(p, 'utf8'), bgCtx, { filename: 'src/' + rel });
     },
     chrome: {
       runtime: {
+        id: 'cx-self-ext-id',
         onInstalled: { addListener: noop },
-        onMessage: { addListener: noop },
+        onMessage: { addListener: (cb) => { onMessageCb = cb; } },
         getManifest: () => ({ version: manifest.version })
       },
       storage: { local: { get: async () => ({}), set: async () => {} } },
       permissions: { contains: async () => true },
-      tabs: { create: async () => {} }
+      tabs: { create: async () => {}, sendMessage: noop }
     },
-    URL, URLSearchParams, JSON, Math, Date, Number, String, Array, Object, RegExp, Error, Promise, setTimeout, clearTimeout
+    URL, URLSearchParams, JSON, Math, Date, Number, String, Array, Object, RegExp, Error, Promise, Set, setTimeout, clearTimeout
   };
   bgSandbox.self = bgSandbox;
   bgSandbox.globalThis = bgSandbox;
   const bgCtx = vm.createContext(bgSandbox);
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/background.js'), 'utf8'), bgCtx, { filename: 'src/background.js' });
-  const bg = bgSandbox.__cxBgTest;
+
+  check('background 生产环境不暴露全局 self.__cxBgTest', bgSandbox.__cxBgTest, undefined);
 
   check('background resolveAi 自动去除误粘贴的 /chat/completions',
     bg.resolveAi({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1/chat/completions/' }).baseUrl,
     'https://api.deepseek.com/v1');
+
+  check('background validateEndpointUrl 允许远程 HTTPS',
+    bg.validateEndpointUrl('https://api.deepseek.com/v1').ok, true);
+
+  check('background validateEndpointUrl 允许本机回环 HTTP',
+    bg.validateEndpointUrl('http://127.0.0.1:8060/adapter-service/search').ok &&
+    bg.validateEndpointUrl('http://localhost:11434/v1').ok, true);
+
+  check('background validateEndpointUrl 拒绝远程明文 HTTP',
+    bg.validateEndpointUrl('http://api.deepseek.com/v1').ok, false);
+
+  check('background validateEndpointUrl 拒绝课程站域名',
+    bg.validateEndpointUrl('https://mooc1.chaoxing.com/v1').ok, false);
+
+  check('background validateEndpointUrl 拒绝内嵌凭证 URL',
+    bg.validateEndpointUrl('https://user:pass@api.deepseek.com/v1').ok, false);
+
+  check('background getOrigin 去除端口生成合法 match pattern',
+    bg.getOrigin('http://127.0.0.1:8060/adapter-service/search'),
+    'http://127.0.0.1/*');
+
+  check('background buildUserPrompt 限制单题与总字数上限', (() => {
+    const huge = '题'.repeat(5000);
+    const prompt = bg.buildUserPrompt(Array.from({ length: 12 }, (_, i) => ({
+      i: i + 1,
+      question: huge,
+      kind: '单选'.repeat(50),
+      options: Array.from({ length: 20 }, (__, j) => 'A. ' + '选'.repeat(1000) + j)
+    })));
+    return prompt.length <= 12000;
+  })(), true);
+
+  check('background onMessage 拒绝非本扩展 sender.id', (() => {
+    let resp = null;
+    onMessageCb({ type: 'cx_ping' }, { id: 'evil-ext-id' }, (r) => { resp = r; });
+    return !!(resp && resp.error);
+  })(), true);
+
+  check('background deepMerge 合并默认项并阻断 __proto__ 污染', (() => {
+    const merged = bg.deepMerge({ a: { x: 1, y: 2 } }, JSON.parse('{"a":{"y":9},"__proto__":{"polluted":true}}'));
+    return merged.a.x === 1 && merged.a.y === 9 && !({}).polluted;
+  })(), true);
 
   check('background parseAnswers 支持 Markdown 代码块包裹的 JSON',
     bg.parseAnswers('```json\n{"answers":[{"i":1,"answer":"B"}]}\n```', 1),
@@ -848,6 +895,101 @@ check('parsePlain 选项行 A:/B: 不干扰后续明确答案行',
 
   check('background pickAnswer 支持数组多空答案合并',
     bg.pickAnswer({ data: { answers: ['原子性', '一致性'] } }, 0, false), '原子性|一致性');
+}
+
+/* 12) v1.5.4 防御性安全与稳定性回归：存储隔离 / URL 校验 / 状态白名单 / 题库落盘去 _k / 稳定冲突键 */
+{
+  /* 严格 URL 与 Origin 校验 */
+  check('isChaoxingUrl 允许合法超星域名',
+    CXP.isChaoxingUrl('https://mooc1.chaoxing.com/work/doHomeWorkNew?workId=1') &&
+    CXP.isChaoxingUrl('http://fanya.chaoxing.com/course'), true);
+  check('isChaoxingUrl 拒绝查询串伪造与后缀冒充',
+    CXP.isChaoxingUrl('https://evil.com/?r=chaoxing.com') ||
+    CXP.isChaoxingUrl('https://chaoxing.com.evil.com/x') ||
+    CXP.isChaoxingUrl('javascript:alert("chaoxing.com")') ||
+    CXP.isChaoxingUrl('https://portal.example.edu.cn/login'), false);
+  check('isTrustedOrigin 仅信任 chaoxing.com 合法 origin',
+    CXP.isTrustedOrigin('https://mooc1.chaoxing.com') &&
+    !CXP.isTrustedOrigin('https://evil.com') &&
+    !CXP.isTrustedOrigin('null'), true);
+
+  /* 待办拒绝写入非学习通链接 */
+  await CXP.collector.todo.clear();
+  check('todo.add 拦截非法钓鱼/javascript URL',
+    await CXP.collector.todo.add('https://evil.com/?r=chaoxing.com', { title: 'x' }), false);
+
+  /* 面板 remote 状态键白名单 */
+  CXP.panel.remote = { video: null, exam: null, batch: null };
+  CXP.panel.setStatus('evilKey', 'injected');
+  CXP.panel.setStatus('__proto__', { polluted: true });
+  CXP.toTop({ type: 'status', key: 'evilKey', value: 123 });
+  check('panel.setStatus 拒绝白名单之外的键',
+    !('evilKey' in CXP.panel.remote) && !('evilKey' in CXP.status) && !({}).polluted, true);
+
+  /* 扩展模式存储失败绝不降级写入宿主 localStorage */
+  const prevHasExt = CXP.hasExt;
+  const prevChrome = sandbox.chrome;
+  const prevHealth = CXP.health;
+  store.delete('cx_leak_probe');
+  try {
+    CXP.hasExt = true;
+    CXP.health = { stale: false, reason: '' };
+    sandbox.chrome = {
+      runtime: { lastError: null, getManifest: () => { throw new Error('Extension context invalidated'); } },
+      storage: { local: { set: () => { throw new Error('Extension context invalidated'); } } }
+    };
+    const okSet = await CXP.store.set('cx_leak_probe', { secret: 'sk-test' });
+    check('扩展上下文失效时 store.set 返回 false 且标记 stale', okSet === false && CXP.health.stale === true, true);
+    check('扩展上下文失效时绝不降级写入宿主 localStorage', store.has('cx_leak_probe'), false);
+  } finally {
+    CXP.hasExt = prevHasExt;
+    sandbox.chrome = prevChrome;
+    CXP.health = prevHealth;
+    store.delete('cx_leak_probe');
+  }
+
+  /* 油猴沙箱 GM_getValue / GM_setValue 存储隔离 */
+  const gmMap = new Map();
+  const prevGmGet = sandbox.GM_getValue;
+  const prevGmSet = sandbox.GM_setValue;
+  store.delete('cx_gm_probe');
+  try {
+    sandbox.GM_getValue = (k, def) => (gmMap.has(k) ? gmMap.get(k) : def);
+    sandbox.GM_setValue = (k, v) => gmMap.set(k, v);
+    await CXP.store.set('cx_gm_probe', { v: 42 });
+    const gmRead = await CXP.store.get('cx_gm_probe');
+    check('userscript 模式优先走 GM_setValue/GM_getValue 且不写 localStorage',
+      gmRead && gmRead.v === 42 && !store.has('cx_gm_probe'), true);
+  } finally {
+    sandbox.GM_getValue = prevGmGet;
+    sandbox.GM_setValue = prevGmSet;
+  }
+
+  /* bank 落盘剥离 _k + 导入批次 Map 去重 + 稳定冲突键裁决 */
+  CXP.bank.items = [];
+  CXP.bank.conflicts = [];
+  await CXP.bank.import(JSON.stringify({
+    items: [
+      { q: '落盘去缓存键测试题', answer: 'A' },
+      { q: '落盘去缓存键测试题', answer: 'A' }
+    ]
+  }));
+  const rawSavedBank = JSON.parse(store.get('cx_bank') || '{}');
+  check('bank.import 批内重复题目被去重', CXP.bank.items.length, 1);
+  check('bank.persist 落盘不包含运行期 _k 字段',
+    Array.isArray(rawSavedBank.items) && rawSavedBank.items.length === 1 && !('_k' in rawSavedBank.items[0]), true);
+  check('bank.exportJson 导出不包含运行期 _k 字段',
+    !('_k' in JSON.parse(CXP.bank.exportJson()).items[0]), true);
+
+  await CXP.bank.record('冲突键测试一', 'A', '单选');
+  await CXP.bank.record('冲突键测试一', 'B', '单选');
+  await CXP.bank.record('冲突键测试二', 'C', '单选');
+  await CXP.bank.record('冲突键测试二', 'D', '单选');
+  const targetKey = CXP.bank.conflictKey(CXP.bank.conflicts[1]);
+  CXP.bank.conflicts.unshift({ q: '前置插入的干扰冲突', oldAnswer: 'X', newAnswer: 'Y', source: 'test', t: Date.now() });
+  await CXP.bank.resolveConflict(targetKey, true);
+  check('resolveConflict 按稳定规范化键裁决不受数组位移影响',
+    (CXP.bank.find('冲突键测试二') || {}).answer, 'D');
 }
 
 /* ---------------- 汇总 ---------------- */

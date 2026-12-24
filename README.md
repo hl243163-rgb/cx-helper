@@ -4,9 +4,9 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.5.3-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.4-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Selftest](https://img.shields.io/badge/selftest-161%2F161-46d17f)](tools/selftest.mjs)
+[![Selftest](https://img.shields.io/badge/selftest-183%2F183-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
 [![ci](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/hl243163-rgb/cx-helper/actions/workflows/ci.yml)
 
@@ -61,7 +61,7 @@
 | AI 兜底 | DeepSeek / OpenAI / 智谱 / Kimi / 通义 / 自定义中转，JSON 模式 + 超时 + 429/5xx 重试，答案回写题库 |
 | 面板 | 视频进度、题库与三通道统计、考试复核、批量采集进度、五个快捷开关、倍速滑杆、实时日志；`Alt+X` 显隐 |
 
-跨 iframe：学习通把播放器、章节内容、测验分装在多层 iframe。扩展 `all_frames: true` 注入，子 frame 用 `postMessage` 上报日志/进度/状态给顶层，顶层面板统一呈现；复核条目点击通过递归 `postMessage` 广播回子 frame 定位题目。
+跨 iframe：学习通把播放器、章节内容、测验分装在多层 iframe。扩展 `all_frames: true` 注入，扩展模式下子 frame 与顶层通过隔离世界 `chrome.runtime` / `chrome.tabs` 经由后台中继通信（油猴模式下使用严格校验 origin 与窗口关系的 `postMessage`）。
 
 ---
 
@@ -70,7 +70,7 @@
 ### 方式 A：加载扩展（推荐）
 
 1. `chrome://extensions`（Edge 为 `edge://extensions`）→ 右上角开「开发者模式」。
-2. 「加载已解压的扩展程序」→ 选本目录 `cx-helper`。
+2. 「加载已解压的扩展程序」→ 选本目录 `cx-helper`（如需最小化分发包，可只保留 `manifest.json`、`src/`、`icons/`、`data/`，排除 `tools/`、`docs/`、`dist/`）。
 3. 进课程页面，右下角出现 `CX Helper` 面板即成功。
 
 ### 方式 B：Tampermonkey
@@ -79,7 +79,7 @@
 node tools/build-userscript.mjs      # 生成 dist/cx-helper.user.js
 ```
 
-拖进 Tampermonkey 保存即可。脚本版用 `localStorage`，AI 与外部题库需要扩展的 service worker 代理（绕页面 CSP），脚本版自动跳过，只保留本地题库通道。
+拖进 Tampermonkey 保存即可。脚本版使用油猴沙箱 `GM_getValue / GM_setValue` 存储（与宿主页面 `localStorage` 隔离）；AI 与外部题库需要扩展的 service worker 代理（绕页面 CSP），脚本版自动跳过，只保留本地题库通道。
 
 需要 crx 自己打一个即可（产物落在上级目录）：
 
@@ -215,19 +215,19 @@ chrome --pack-extension="<abs path>/cx-helper"
 
 ```
 cx-helper/
-├── manifest.json                  MV3 清单（v1.3.0）
+├── manifest.json                  MV3 清单（v1.5.4）
 ├── icons/
 ├── data/
 │   ├── bank.seed.json             种子题库（100 条）
 │   └── bank.sample.json           格式示例
 ├── dist/cx-helper.user.js         Tampermonkey 单文件
 ├── src/
-│   ├── background.js              AI 批量代答、外部题库代理
+│   ├── background.js              AI 批量代答、外部题库代理、隔离世界跨帧中继
 │   ├── shared/defaults.js         默认配置 + 六家服务商预设
 │   ├── content/
 │   │   ├── boot.js                入口、指令总线、批量采集续跑
-│   │   ├── core/util.js           DOM/归一化/相似度/存储/跨 frame 广播/确认弹窗
-│   │   ├── core/config.js         深度合并 + 热同步
+│   │   ├── core/util.js           DOM/归一化/相似度/存储/URL 校验/跨 frame 通信
+│   │   ├── core/config.js         深度合并 + 热同步（内容脚本剥离明文密钥）
 │   │   ├── core/bank.js           课程分库 + 匹配 + 导入导出
 │   │   ├── core/solver.js         三通道调度（题库 → 外部 → AI 批量）
 │   │   ├── modules/video.js       视频与弹窗题
@@ -238,10 +238,10 @@ cx-helper/
 │   │   └── ui/panel.js|panel.css  悬浮面板（含复核清单）
 │   └── popup/                     设置页（popup + options 同页）
 └── tools/
-    ├── build-userscript.mjs
+    ├── build-userscript.mjs       构建/校验 dist/cx-helper.user.js
     ├── make_icons.mjs
-    ├── selftest.mjs               DOM 垫片自检 + 31 条断言
-    ├── validate.mjs               manifest 与引用文件校验
+    ├── selftest.mjs               DOM 垫片自检 + 183 条断言
+    ├── validate.mjs               manifest 与引用文件安全校验
     ├── preview-popup.html         设置页 400px 预览
     ├── preview-popup-seeded.html  带示例题库的截图版
     └── preview-panel.html         面板预览（含考试复核）
@@ -271,7 +271,7 @@ ok    导入冲突保留旧答案 / preferNew 覆盖旧答案
 ok    待办写入去重 / 按 workId 去重 / 采集成功移出 / 清空
 ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语义
 ──── 结果 ────
-模块加载：12/12    断言通过：161/161
+模块加载：12/12    断言通过：183/183
 ```
 
 `selftest.mjs` 先把 `boot.js` 的异步初始化 flush 掉再跑断言（否则 `bank.load()` 会覆盖测试数据），题库、课程过滤、冲突、待办、考试判定都是真跑逻辑，不是 mock。
@@ -310,13 +310,13 @@ ok    mapAnswer 字母命中 / 文本兜底 / 无字母按位置 / 判断题语�
 
 **Q：面板点「设置」没反应？**
 
-1.4.3 起设置页走双通道（直接开标签页 → 后台 `openOptionsPage` → `tabs.create` 兜底），并且会在拿不到响应时给出可复制地址。
+1.5.4 起为防止设置页被网页点击劫持，已将 `src/popup/*` 移出 `web_accessible_resources`，面板「设置」按钮统一经由扩展后台 `cx_open_options`（`chrome.runtime.openOptionsPage` → `chrome.tabs.create` 兜底）安全打开。
 
 如果**同时**满足这些现象：设置点了没反应、AI 不工作、抓到的题重启后丢失 ——说明**扩展上下文已失效**：你 reload 了扩展但课程页没刷新。面板顶部会出现红条：
 
 ![扩展上下文失效提示](docs/stale.png)
 
-点「刷新页面」即可恢复（`F5` 同理）。另外两种手动入口：扩展图标 → 右键 →「选项」，或把日志里打印的 `chrome-extension://<id>/src/popup/popup.html` 粘到地址栏。
+点「刷新页面」即可恢复（`F5` 同理）。也可以直接点浏览器工具栏上的扩展图标，或右键扩展图标 →「选项」打开设置页。
 
 **Q：改了代码 / 装了新版本，但行为没变、日志文案还是旧的？**
 
@@ -493,11 +493,11 @@ node tools/browser-status.mjs --json   # 机器可读
 
 ```
 浏览器 : Microsoft Edge / Default
-名称   : CX Helper · 学习通网课助手（xeit 出品）  v1.4.0
+名称   : CX Helper · 学习通网课助手（xeit 出品）  v1.5.4
 状态   : ✓ 已启用
 ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 后台   : service worker 已启动过
-站点权限: *://*.chaoxing.com/*  *://*.edu.cn/*  https://api.deepseek.com/*
+站点权限: *://*.chaoxing.com/*  *://*.fanya.chaoxing.com/*  https://api.deepseek.com/*
 
 配置存储: …\Local Extension Settings\clmnmd…\ 
   已写入 : cx_cfg
@@ -515,6 +515,10 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 
 ## 版本记录
 
+完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+- `1.5.4` 防御性安全加固、权限收窄、稳定性与构建工具链修复（移除 `browser-status.mjs --json` 原始存储转储、禁止扩展失败降级宿主 `localStorage`、密钥独立存储 `cx_secrets`、油猴 `GM_getValue/GM_setValue` 沙箱、隔离世界跨帧通信与白名单、收窄权限与防点击劫持、发布脚本与 CI 同步校验；自检 183 条断言）。
+- `1.5.3` 深度排障修复：mooc2 选中态、顶层面板状态同步、防误提交、AI/题库健壮性与跨 iframe 采集。
 - `1.4.0` 公开发行版：全线 xeit 品牌化（面板 / 设置页 / userscript 头 / 包名与作者）、新增 `tools/browser-status.mjs` 安装状态监控（路径→ID 反算、权限与 service worker 检查、storage 配置还原）、MIT License、GitHub Actions CI、CHANGELOG。
 - `1.3.0` 采集待办（未批改页面自动记录、重跑补采、按 workId 去重）、题库冲突检测（force/冲突双策略、逐条与批量裁决、导出）、复核清单「依次跳转 + 全部标黄」；题库热重载（其它上下文改动即时生效）；自检扩到 49 条断言。
 - `1.2.0` 考试守卫 + 复核清单、课程题库（分组/启停/单独导出）、整门课批量采集（导航队列，跨子域续跑）。
@@ -524,26 +528,27 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 ## 开发
 
 ```bash
-node tools/selftest.mjs        # 逻辑自检（DOM 垫片 + 161 条断言）
-node tools/validate.mjs        # manifest 与引用文件校验
-node tools/build-userscript.mjs# 生成 dist/cx-helper.user.js
-node tools/make_icons.mjs      # 生成 icons/*.png（纯标准库）
-node tools/browser-status.mjs  # 浏览器安装状态监控
-node tools/push-api.mjs        # git 传输不通时用 API 推送（GH_TOKEN=xxx）
+node tools/selftest.mjs            # 逻辑自检（DOM 垫片 + 183 条断言）
+node tools/validate.mjs            # manifest 与安全/引用文件校验
+node tools/build-userscript.mjs    # 生成 dist/cx-helper.user.js
+node tools/build-userscript.mjs --check  # 校验 dist 与源码同步
+node tools/make_icons.mjs          # 生成 icons/*.png（纯标准库）
+node tools/browser-status.mjs      # 浏览器安装状态监控（绝不输出密钥原文）
+node tools/push-api.mjs            # git 传输不通时用 API 推送（GITHUB_TOKEN=xxx）
 ```
 
 `git push` 报 `RPC failed` / `Connection was reset` / 连不上 443、但 `api.github.com` 能通时（校园网、代理、运营商常见），改用：
 
 ```bash
-GH_TOKEN=xxx node tools/push-api.mjs --dry-run   # 先看会推哪些文件
-GH_TOKEN=xxx node tools/push-api.mjs             # 实际推送
+GITHUB_TOKEN=xxx node tools/push-api.mjs --dry-run   # 先看会推哪些文件
+GITHUB_TOKEN=xxx node tools/push-api.mjs             # 实际推送
 ```
 
-它按 `git hash-object` 与远端 tree 比对，只上传内容有变化的 blob，删除也同步，不会覆盖远端其它文件。
+它按 `git ls-tree -r -z HEAD` 与远端 tree 比对，保留真实文件模式，只上传内容有变化的 blob，删除也同步，不会覆盖远端其它文件。
 
 改选择器只动三处：`video.js` 的 `VIDEO_SELECTORS / PLAY_SELECTORS / QUIZ_SELECTORS`、`quiz.js` 的 `Q_SELECTORS`、`nav.js` 的 `NEXT_SELECTORS`。
 
-CI（`.github/workflows/ci.yml`）在每次 push 跑 `validate` + `selftest`，断言不全绿不会过。
+CI（`.github/workflows/ci.yml`）在每次 push 跑 `validate` + `selftest` + `dist/` 同步校验，断言不全绿不会过。
 
 ## License
 

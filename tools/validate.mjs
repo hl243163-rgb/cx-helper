@@ -30,8 +30,16 @@ if (!/^\d+\.\d+\.\d+$/.test(manifest.version)) errors.push('version 不是 x.y.z
 const perms = manifest.permissions || [];
 if (perms.indexOf('storage') < 0) errors.push('permissions 缺少 storage');
 ok.push('permissions: ' + perms.join(', '));
-ok.push('host_permissions: ' + (manifest.host_permissions || []).join(', '));
-ok.push('optional_host_permissions: ' + (manifest.optional_host_permissions || []).join(', '));
+const hostPerms = manifest.host_permissions || [];
+const optHostPerms = manifest.optional_host_permissions || [];
+if (hostPerms.some((p) => /\.edu\.cn/i.test(p))) {
+  errors.push('host_permissions 不应包含泛匹配的 *.edu.cn');
+}
+if (optHostPerms.some((p) => p === 'http://*/*')) {
+  errors.push('optional_host_permissions 不应包含明文泛匹配 http://*/*');
+}
+ok.push('host_permissions: ' + hostPerms.join(', '));
+ok.push('optional_host_permissions: ' + optHostPerms.join(', '));
 
 /* 后台 */
 const sw = manifest.background && manifest.background.service_worker;
@@ -61,6 +69,9 @@ const cs = (manifest.content_scripts || [])[0];
 if (!cs) errors.push('缺少 content_scripts');
 else {
   if (!cs.matches || !cs.matches.length) errors.push('content_scripts.matches 为空');
+  if ((cs.matches || []).some((p) => /\.edu\.cn/i.test(p))) {
+    errors.push('content_scripts.matches 不应包含泛匹配的 *.edu.cn');
+  }
   if (cs.all_frames !== true) warns.push('建议 all_frames: true（学习通是多层 iframe）');
   if (cs.run_at !== 'document_idle') warns.push('建议 run_at: document_idle');
 
@@ -90,6 +101,9 @@ else {
 /* web_accessible_resources */
 (manifest.web_accessible_resources || []).forEach((w) => {
   (w.resources || []).forEach((r) => {
+    if (/^src\/(?:popup|content\/ui)\b/i.test(r)) {
+      errors.push('web_accessible_resources 不应暴露敏感界面资源: ' + r);
+    }
     const clean = r.replace(/\*$/, '');
     if (clean && !exists(clean)) warns.push('web_accessible_resources 路径不存在: ' + r);
   });
@@ -125,10 +139,16 @@ try {
     errors.push(`util.js CXP.VERSION(${mVer ? mVer[1] : '缺失'}) 与 manifest(${manifest.version}) 不一致`);
   }
   if (exists('dist/cx-helper.user.js')) {
-    const usHead = fs.readFileSync(path.join(ROOT, 'dist/cx-helper.user.js'), 'utf8').slice(0, 1000);
+    const usHead = fs.readFileSync(path.join(ROOT, 'dist/cx-helper.user.js'), 'utf8').slice(0, 1400);
     const uVer = usHead.match(/\/\/\s*@version\s+(\S+)/);
     if (!uVer || uVer[1] !== manifest.version) {
-      warns.push(`dist/cx-helper.user.js @version(${uVer ? uVer[1] : '缺失'}) 与 manifest(${manifest.version}) 不一致，请运行 npm run build`);
+      errors.push(`dist/cx-helper.user.js @version(${uVer ? uVer[1] : '缺失'}) 与 manifest(${manifest.version}) 不一致，请运行 npm run build`);
+    }
+    if (/\/\/\s*@grant\s+none\b/.test(usHead)) {
+      errors.push('dist/cx-helper.user.js 不应使用 @grant none，应改用 GM_getValue / GM_setValue 沙箱存储');
+    }
+    if (!/\/\/\s*@grant\s+GM_getValue\b/.test(usHead) || !/\/\/\s*@grant\s+GM_setValue\b/.test(usHead)) {
+      errors.push('dist/cx-helper.user.js 缺少 @grant GM_getValue / GM_setValue 声明');
     }
   }
 } catch (e) {

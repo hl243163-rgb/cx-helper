@@ -9,8 +9,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CHECK_ONLY = process.argv.includes('--check');
 
-const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
 const manifest = JSON.parse(read('manifest.json'));
 const cs = manifest.content_scripts[0];
 
@@ -25,7 +26,8 @@ const header = `// ==UserScript==
 // @description  ${manifest.description}
 ${cs.matches.map((pattern) => '// @match        ' + pattern).join('\n')}
 // @run-at       document-idle
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
 // ==/UserScript==
 
 (function () {
@@ -46,14 +48,29 @@ const parts = cs.js.map((file) => `\n/* ===================== ${file} ==========
 
 const footer = `
 /* ===================== userscript tail ===================== */
-/* 题库与配置写在 localStorage（cx_bank / cx_cfg / cx_pending），与扩展版互不影响。 */
+/* 题库与配置存储在油猴沙箱 GM_getValue / GM_setValue（与宿主页面 localStorage 隔离）。 */
 `;
 
-const out = header + parts.join('\n') + footer;
+const out = (header + parts.join('\n') + footer).replace(/\r\n/g, '\n');
 
 const dist = path.join(ROOT, 'dist');
-fs.mkdirSync(dist, { recursive: true });
 const target = path.join(dist, 'cx-helper.user.js');
+
+if (CHECK_ONLY) {
+  if (!fs.existsSync(target)) {
+    console.error('✗ dist/cx-helper.user.js 缺失，请先运行 node tools/build-userscript.mjs');
+    process.exit(1);
+  }
+  const existing = fs.readFileSync(target, 'utf8');
+  if (existing !== out) {
+    console.error('✗ dist/cx-helper.user.js 与当前源码不一致，请运行 node tools/build-userscript.mjs 并提交更新');
+    process.exit(1);
+  }
+  console.log('✓ dist/cx-helper.user.js 与当前源码完全一致 (' + (Buffer.byteLength(out, 'utf8') / 1024).toFixed(1) + ' KB)');
+  process.exit(0);
+}
+
+fs.mkdirSync(dist, { recursive: true });
 fs.writeFileSync(target, out, 'utf8');
 
 const kb = (Buffer.byteLength(out, 'utf8') / 1024).toFixed(1);

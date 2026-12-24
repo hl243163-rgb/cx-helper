@@ -39,14 +39,26 @@
     t[last] = val;
   };
 
+  const ALLOWED_STATUS_KEYS = new Set(['video', 'exam', 'batch']);
+  let statusTimer = 0;
+  let batchTimer = 0;
+
+  const stopPanelTimers = () => {
+    if (statusTimer) { clearInterval(statusTimer); statusTimer = 0; }
+    if (batchTimer) { clearInterval(batchTimer); batchTimer = 0; }
+  };
+
   P.push = (line) => {
-    if (!line || !P.logEl) return;
-    P.lines.push(line);
+    if (!line || typeof line !== 'object' || line.msg == null || !P.logEl) return;
+    const level = line.level === 'warn' || line.level === 'error' ? line.level : 'info';
+    const ts = Number.isFinite(Number(line.t)) ? Number(line.t) : Date.now();
+    const safeLine = { t: ts, level, msg: String(line.msg) };
+    P.lines.push(safeLine);
     if (P.lines.length > 120) P.lines.shift();
 
-    const row = mk('div', line.level === 'warn' ? 'warn' : line.level === 'error' ? 'error' : '');
-    const time = new Date(line.t).toTimeString().slice(0, 8);
-    row.innerHTML = '<span class="time">' + time + '</span>' + String(line.msg)
+    const row = mk('div', level === 'warn' ? 'warn' : level === 'error' ? 'error' : '');
+    const time = new Date(ts).toTimeString().slice(0, 8);
+    row.innerHTML = '<span class="time">' + time + '</span>' + safeLine.msg
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     P.logEl.appendChild(row);
     while (P.logEl.children.length > 60) P.logEl.removeChild(P.logEl.firstChild);
@@ -54,6 +66,7 @@
   };
 
   P.setStatus = (key, value) => {
+    if (!ALLOWED_STATUS_KEYS.has(key)) return;
     P.remote[key] = value;
   };
 
@@ -118,7 +131,7 @@
         const p = pending[P.reviewCursor % pending.length];
         P.reviewCursor = (P.reviewCursor + 1) % pending.length;
         CXP.broadcast({ type: 'cmd', cmd: 'scroll', idx: p.i });
-        renderReview(true);
+        renderReview();
       });
 
       const markBtn = mk('button', 'mini' + (P.marked ? ' on' : ''));
@@ -129,7 +142,7 @@
         P.marked = !P.marked;
         if (P.marked) CXP.broadcast({ type: 'cmd', cmd: 'mark', idx: pending.map((p) => p.i) });
         else CXP.broadcast({ type: 'cmd', cmd: 'unmark' });
-        renderReview(true);
+        renderReview();
       });
 
       tools.appendChild(nextBtn);
@@ -187,37 +200,43 @@
     P.staleShown = false;
   };
 
-  /* ---------------- 打开设置页：优先直接开标签页，不依赖后台 ---------------- */
+  /* ---------------- 打开设置页：统一走后台扩展消息（不再暴露 popup 到 web_accessible_resources） ---------------- */
   const openSettings = () => {
     CXP.log('正在打开设置页…');
-    const url = CXP.settingsUrl();
-    if (!url) {
-      CXP.log('拿不到扩展地址：可能已被卸载，或当前是 userscript 模式', 'error');
+    if (!CXP.hasExt) {
+      CXP.log('当前为 userscript 模式，设置页仅在浏览器扩展模式下可用', 'warn');
       return;
     }
 
-    // 同步 window.open 能保住用户手势，也不会被 service worker 未唤醒拖住
-    let win = null;
-    try { win = window.open(url, '_blank'); } catch (_) {}
-    if (win) {
-      CXP.log('设置页已在新标签页打开');
-      return;
-    }
-
-    // 被弹窗拦截时再交给后台
     CXP.send({ type: 'cx_open_options' }).then((res) => {
       if (res && res.ok) {
-        CXP.log('设置页已通过后台打开');
+        CXP.log('设置页已打开');
         return;
       }
       const fresh = CXP.ensureFresh();
-      if (fresh.stale) showStale(fresh.reason);
-      CXP.log('设置页打不开。手动方式：扩展图标 → 右键 →「选项」；或把下面地址粘到地址栏：' + url, 'error');
+      if (fresh.stale) {
+        showStale(fresh.reason);
+        stopPanelTimers();
+      }
+      CXP.log('设置页打不开。请先按 F5 刷新页面，或右键扩展图标 →「选项」打开设置页', 'error');
+    }).catch(() => {
+      CXP.log('设置页打开失败，请右键扩展图标 →「选项」', 'error');
     });
   };
 
   const refreshStatus = () => {
     if (!P.statusEl) return;
+
+    const fresh = CXP.ensureFresh();
+    if (fresh.stale) {
+      showStale(fresh.reason);
+      stopPanelTimers();
+    } else if (CXP.health && CXP.health.stale) {
+      showStale(CXP.health.reason);
+      stopPanelTimers();
+    } else if (P.staleShown) {
+      hideStale();
+    }
 
     const v = P.remote.video;
     const kind = CXP.kindName(CXP.pageKind());
@@ -249,16 +268,13 @@
 
     P.statusEl.textContent = text;
     renderReview();
-
-    const fresh = CXP.ensureFresh();
-    if (fresh.stale) showStale(fresh.reason);
-    else if (CXP.health && CXP.health.stale) showStale(CXP.health.reason);
-    else if (P.staleShown) hideStale();
   };
 
   /* ---------------- 批量采集按钮 ---------------- */
   const updateBatchLabel = async () => {
     if (!P.root || !CXP.collector) return;
+    if (CXP.health && CXP.health.stale) { stopPanelTimers(); return; }
+    if (!CXP.cfg || !CXP.cfg.enabled) return;
     const btn = P.root.querySelector('#cxp-batch');
     if (!btn) return;
     let st = null;
@@ -305,7 +321,7 @@
     P.root = root;
     P.logEl = root.querySelector('.cxp-log');
     P.statusEl = root.querySelector('.cxp-status');
-    Object.assign(P.remote, CXP.status || {});
+    Object.keys(CXP.status || {}).forEach((k) => P.setStatus(k, CXP.status[k]));
 
     renderChips();
     refreshStatus();
@@ -399,8 +415,8 @@
     /* 日志与定时刷新 */
     CXP.onLog((line) => P.push(line));
     CXP.logs.slice(-20).forEach((line) => P.push(line));
-    setInterval(refreshStatus, 900);
-    setInterval(updateBatchLabel, 3000);
+    statusTimer = setInterval(refreshStatus, 900);
+    batchTimer = setInterval(updateBatchLabel, 3000);
     updateBatchLabel();
 
     /* Alt + X 显隐 */
@@ -410,13 +426,19 @@
       }
     });
 
-    /* 接收子 frame 的日志 / 状态 */
-    window.addEventListener('message', (e) => {
-      const d = e.data;
-      if (!d || d.__cxp !== 1) return;
-      if (d.type === 'log') P.push(d.line);
-      else if (d.type === 'status') P.setStatus(d.key, d.value);
-    });
+    /* 非扩展模式（userscript）才通过严格校验的 postMessage 接收子 frame 日志/状态；
+       扩展模式通过 boot.js 的 cx_top_relay 隔离世界消息接收。 */
+    if (!CXP.hasExt) {
+      window.addEventListener('message', (e) => {
+        const d = e.data;
+        if (!d || d.__cxp !== 1) return;
+        if (!e.source || e.source === window) return;
+        if (!CXP.isTrustedOrigin(e.origin)) return;
+        if (!CXP.isDescendantWindow(window, e.source)) return;
+        if (d.type === 'log') P.push(d.line);
+        else if (d.type === 'status' && ALLOWED_STATUS_KEYS.has(d.key)) P.setStatus(d.key, d.value);
+      });
+    }
 
     CXP.log('面板已挂载（Alt+X 显隐）');
   };

@@ -2,14 +2,14 @@
   "manifest_version": 3,
   "name": "CX Helper · 学习通网课助手（xeit 出品）",
   "short_name": "CX Helper",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "author": "xeit",
   "homepage_url": "https://github.com/hl243163-rgb/cx-helper",
   "description": "xeit 出品的学习通网页助手：视频自动播放/静音/倍速/续播、弹窗题与章节测验三通道作答（本地题库 / 外部题库接口 / DeepSeek）、回看页答案采集与整门课批量遍历、考试页人工复核守卫。",
   "minimum_chrome_version": "110",
   "permissions": ["storage"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"],
-  "host_permissions": ["*://*.chaoxing.com/*", "*://*.edu.cn/*"],
+  "optional_host_permissions": ["https://*/*", "http://127.0.0.1/*", "http://localhost/*"],
+  "host_permissions": ["*://*.chaoxing.com/*", "*://*.fanya.chaoxing.com/*"],
   "background": {
     "service_worker": "src/background.js"
   },
@@ -33,7 +33,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["*://*.chaoxing.com/*", "*://*.edu.cn/*"],
+      "matches": ["*://*.chaoxing.com/*", "*://*.fanya.chaoxing.com/*"],
       "js": [
         "src/content/core/util.js",
         "src/shared/defaults.js",
@@ -55,8 +55,8 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["icons/*", "src/content/ui/*", "src/popup/*"],
-      "matches": ["*://*.chaoxing.com/*", "*://*.edu.cn/*"]
+      "resources": ["icons/*"],
+      "matches": ["*://*.chaoxing.com/*", "*://*.fanya.chaoxing.com/*"]
     }
   ]
 }

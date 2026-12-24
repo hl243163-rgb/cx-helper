@@ -4,10 +4,59 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.5.3';
+  CXP.VERSION = '1.5.4';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
+
+  const TRUSTED_HOST_RE = /(?:^|\.)chaoxing\.com$/i;
+  const ALLOWED_STATUS_KEYS = new Set(['video', 'exam', 'batch']);
+  CXP.ALLOWED_STATUS_KEYS = ['video', 'exam', 'batch'];
+
+  CXP.isHttpUrl = (href) => {
+    try {
+      const u = new URL(String(href || '').trim());
+      return u.protocol === 'https:' || u.protocol === 'http:';
+    } catch (_) {
+      return false;
+    }
+  };
+
+  CXP.isChaoxingUrl = (href) => {
+    try {
+      const u = new URL(String(href || '').trim());
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      return TRUSTED_HOST_RE.test(u.hostname);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  CXP.isTrustedOrigin = (origin) => {
+    if (!origin || origin === 'null') return false;
+    try {
+      const u = new URL(String(origin));
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      return TRUSTED_HOST_RE.test(u.hostname);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  CXP.isDescendantWindow = (rootWin, targetWin, depth) => {
+    const d = depth || 0;
+    if (!rootWin || !targetWin || d > 8) return false;
+    let len = 0;
+    try { len = rootWin.frames.length; } catch (_) { return false; }
+    for (let i = 0; i < len; i++) {
+      let child = null;
+      try { child = rootWin.frames[i]; } catch (_) { continue; }
+      if (!child) continue;
+      if (child === targetWin) return true;
+      if (CXP.isDescendantWindow(child, targetWin, d + 1)) return true;
+    }
+    return false;
+  };
 
   /* 扩展身份在脚本加载时就记住：之后即使扩展被 reload 导致上下文失效，
      extId 仍然可用，用来拼 chrome-extension:// 地址开设置页。 */
@@ -21,17 +70,39 @@
     try { return window.top === window; } catch (_) { return false; }
   };
 
+  const resolveTopOrigin = () => {
+    try {
+      const o = window.top && window.top.location && window.top.location.origin;
+      if (o && o !== 'null' && (CXP.isTrustedOrigin(o) || o === location.origin)) return o;
+    } catch (_) {}
+    try {
+      if (typeof document !== 'undefined' && document.referrer) {
+        const o = new URL(document.referrer).origin;
+        if (CXP.isTrustedOrigin(o)) return o;
+      }
+    } catch (_) {}
+    return '';
+  };
+
   CXP.toTop = (msg) => {
     try {
-      if (!msg) return;
+      if (!msg || typeof msg !== 'object') return;
       if (isTop()) {
         if (msg.type === 'status') {
+          if (!ALLOWED_STATUS_KEYS.has(msg.key)) return;
           CXP.status[msg.key] = msg.value;
           if (CXP.panel && CXP.panel.setStatus) CXP.panel.setStatus(msg.key, msg.value);
         }
         return;
       }
-      window.top.postMessage(Object.assign({ __cxp: 1 }, msg), '*');
+      if (msg.type === 'status' && !ALLOWED_STATUS_KEYS.has(msg.key)) return;
+      if (CXP.hasExt) {
+        void CXP.send({ type: 'cx_frame_to_top', payload: msg });
+        return;
+      }
+      const targetOrigin = resolveTopOrigin();
+      if (!targetOrigin) return;
+      window.top.postMessage(Object.assign({ __cxp: 1 }, msg), targetOrigin);
     } catch (_) {}
   };
 
@@ -180,9 +251,13 @@
     return null;
   };
 
-  /* ---------------- 存储（扩展 / userscript 双兼容） ---------------- */
+  /* ---------------- 存储（扩展 / GM_* 油猴沙箱 / 本地降级） ---------------- */
   const hasExtStorage = () => {
-    try { return typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local; } catch (_) { return false; }
+    try { return typeof chrome !== 'undefined' && !!(chrome.storage && chrome.storage.local); } catch (_) { return false; }
+  };
+
+  const hasGmStorage = () => {
+    try { return typeof GM_getValue === 'function' && typeof GM_setValue === 'function'; } catch (_) { return false; }
   };
 
   CXP.store = {
@@ -192,14 +267,37 @@
     },
     getMany(keys) {
       return new Promise((resolve) => {
-        if (hasExtStorage()) {
+        if (CXP.hasExt || hasExtStorage()) {
           try {
             chrome.storage.local.get(keys, (res) => {
-              if (chrome.runtime.lastError) resolve({});
-              else resolve(res || {});
+              const err = chrome.runtime && chrome.runtime.lastError;
+              if (err) {
+                const msg = String(err.message || err);
+                if (/invalidated/i.test(msg)) CXP.markStale(msg);
+                resolve({});
+                return;
+              }
+              resolve(res || {});
             });
             return;
-          } catch (_) {}
+          } catch (e) {
+            const msg = String((e && e.message) || e);
+            if (/invalidated/i.test(msg) || CXP.ensureFresh().stale) CXP.markStale(msg);
+            resolve({});
+            return;
+          }
+        }
+        if (hasGmStorage()) {
+          resolve(Object.fromEntries(keys.map((key) => {
+            try {
+              const raw = GM_getValue(key, null);
+              if (raw == null) return [key, null];
+              return [key, typeof raw === 'string' ? JSON.parse(raw) : raw];
+            } catch (_) {
+              return [key, null];
+            }
+          })));
+          return;
         }
         resolve(Object.fromEntries(keys.map((key) => {
           try { return [key, JSON.parse(localStorage.getItem(key) || 'null')]; }
@@ -209,14 +307,42 @@
     },
     set(key, value) {
       return new Promise((resolve) => {
-        if (hasExtStorage()) {
+        if (CXP.hasExt || hasExtStorage()) {
           try {
-            chrome.storage.local.set({ [key]: value }, () => resolve(true));
+            chrome.storage.local.set({ [key]: value }, () => {
+              const err = chrome.runtime && chrome.runtime.lastError;
+              if (err) {
+                const msg = String(err.message || err);
+                if (/invalidated/i.test(msg)) CXP.markStale(msg);
+                else CXP.log('存储写入失败（' + key + '）：' + msg, 'error');
+                resolve(false);
+                return;
+              }
+              resolve(true);
+            });
             return;
-          } catch (_) {}
+          } catch (e) {
+            const msg = String((e && e.message) || e);
+            CXP.markStale(msg);
+            resolve(false);
+            return;
+          }
         }
-        try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
-        resolve(true);
+        if (hasGmStorage()) {
+          try {
+            GM_setValue(key, JSON.stringify(value));
+            resolve(true);
+          } catch (_) {
+            resolve(false);
+          }
+          return;
+        }
+        try {
+          localStorage.setItem(key, JSON.stringify(value));
+          resolve(true);
+        } catch (_) {
+          resolve(false);
+        }
       });
     }
   };
@@ -291,19 +417,50 @@
 
   /* ---------------- 跨 frame 广播 ---------------- */
   CXP.broadcast = (msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    if (CXP.hasExt) {
+      void CXP.send({ type: 'cx_frame_broadcast', payload: msg });
+      return;
+    }
+    if (msg.type === 'cmd' && typeof CXP._dispatchCmd === 'function') {
+      try { CXP._dispatchCmd(msg); } catch (_) {}
+    }
     const payload = Object.assign({ __cxp: 1 }, msg);
-    const walk = (win, depth) => {
-      if (depth > 8) return;
-      try { win.postMessage(payload, '*'); } catch (_) {}
-      let len = 0;
-      try { len = win.frames.length; } catch (_) { return; }
-      for (let i = 0; i < len; i++) {
-        let child = null;
-        try { child = win.frames[i]; } catch (_) { continue; }
-        if (child) walk(child, depth + 1);
+    const seen = new Set();
+    const walkDoc = (doc, depth) => {
+      if (!doc || depth > 8) return;
+      const frames = CXP.qa('iframe', doc);
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i];
+        let win = null;
+        try { win = frame.contentWindow; } catch (_) { continue; }
+        if (!win || win === window || seen.has(win)) continue;
+        seen.add(win);
+
+        let targetOrigin = '';
+        let childDoc = null;
+        try {
+          const o = win.location && win.location.origin;
+          if (o && o !== 'null' && (CXP.isTrustedOrigin(o) || o === location.origin)) {
+            targetOrigin = o;
+            childDoc = frame.contentDocument || null;
+          }
+        } catch (_) {}
+
+        if (!targetOrigin && frame.src) {
+          try {
+            const o = new URL(frame.src, location.href).origin;
+            if (o && o !== 'null' && (CXP.isTrustedOrigin(o) || o === location.origin)) targetOrigin = o;
+          } catch (_) {}
+        }
+
+        if (targetOrigin) {
+          try { win.postMessage(payload, targetOrigin); } catch (_) {}
+        }
+        if (childDoc && childDoc !== doc) walkDoc(childDoc, depth + 1);
       }
     };
-    try { walk(window.top, 0); } catch (_) { walk(window, 0); }
+    try { walkDoc(document, 0); } catch (_) {}
   };
 
   const GENERIC_COURSE_TITLE = /^(?:做作业|测验|作业|考试|视频|视频播放|学习通|超星|超星学习通|章节测试|章节测验|查看作业|查看考试|任务点|任务点学习|学生学习|课程学习|Untitled)$/i;

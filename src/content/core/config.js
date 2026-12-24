@@ -25,8 +25,22 @@
     return base;
   };
 
+  const sanitizeForContent = (c) => {
+    if (!c || typeof c !== 'object') return c;
+    if (CXP.hasExt) {
+      if (c.ai && typeof c.ai === 'object') {
+        c.ai.hasKey = !!(c.ai.hasKey || String(c.ai.apiKey || '').trim());
+        c.ai.apiKey = '';
+      }
+      if (c.tiku && typeof c.tiku === 'object') {
+        c.tiku.headers = '';
+      }
+    }
+    return c;
+  };
+
   CXP.deepMerge = merge;
-  CXP.cfg = merge(clone(DEFAULTS), {});
+  CXP.cfg = sanitizeForContent(merge(clone(DEFAULTS), {}));
   CXP.cfgListeners = CXP.cfgListeners || [];
   CXP.onCfgChange = (fn) => {
     if (typeof fn !== 'function') return () => {};
@@ -40,13 +54,15 @@
   CXP.loadCfg = async () => {
     let saved = null;
     try { saved = await CXP.store.get('cx_cfg'); } catch (_) {}
-    CXP.cfg = merge(clone(DEFAULTS), saved || {});
+    CXP.cfg = sanitizeForContent(merge(clone(DEFAULTS), saved || {}));
     return CXP.cfg;
   };
 
   CXP.saveCfg = async () => {
     try {
-      await CXP.store.set('cx_cfg', CXP.cfg);
+      const toSave = sanitizeForContent(clone(CXP.cfg));
+      const ok = await CXP.store.set('cx_cfg', toSave);
+      if (!ok) CXP.log('保存配置失败', 'warn');
     } catch (_) {
       CXP.log('保存配置失败', 'warn');
     }
@@ -57,7 +73,7 @@
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local' || !changes.cx_cfg) return;
-        CXP.cfg = merge(clone(DEFAULTS), changes.cx_cfg.newValue || {});
+        CXP.cfg = sanitizeForContent(merge(clone(DEFAULTS), changes.cx_cfg.newValue || {}));
         notifyCfg();
         CXP.log('收到配置更新，已热重载');
       });

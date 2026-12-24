@@ -3,18 +3,18 @@
  * release.mjs · 打标签 + 建 Release + 上传 userscript（全部走 API，不依赖 git 传输）
  *
  * 用法：
- *   GH_TOKEN=xxx node tools/release.mjs
- *   GH_TOKEN=xxx node tools/release.mjs --tag v1.4.5      # 指定标签名（默认取 manifest 版本）
- *   GH_TOKEN=xxx node tools/release.mjs --no-asset        # 只打标签和 Release
+ *   GITHUB_TOKEN=xxx node tools/release.mjs
+ *   GITHUB_TOKEN=xxx node tools/release.mjs --tag v1.5.4   # 指定标签名（默认取 manifest 版本）
+ *   GITHUB_TOKEN=xxx node tools/release.mjs --no-asset     # 只打标签和 Release
  *
  * 标签指向**远端 main 当前提交**，因此可以和 tools/push-api.mjs 配合使用。
  */
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
-const TOKEN = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+const TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
 if (!TOKEN) {
-  console.error('缺少 GH_TOKEN 环境变量');
+  console.error('缺少 GITHUB_TOKEN（或 GH_TOKEN）环境变量');
   process.exit(1);
 }
 
@@ -22,18 +22,31 @@ const argv = process.argv.slice(2);
 const tagArg = argv.indexOf('--tag');
 const NO_ASSET = argv.includes('--no-asset');
 
-const text = (args) => execSync(`git ${args}`, { encoding: 'utf8' }).trim();
-const remoteUrl = text('remote get-url origin');
-const match = remoteUrl.match(/github\.com[:/]+([^/]+)\/([^/.]+)(?:\.git)?/i);
+const text = (args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+const remoteUrl = text(['remote', 'get-url', 'origin']).replace(/\/+$/, '');
+const match = remoteUrl.match(/github\.com[:/]+([^/]+)\/([^/]+?)(?:\.git)?$/i);
 if (!match) {
   console.error('无法从 origin 解析 GitHub 仓库:', remoteUrl);
   process.exit(1);
 }
 const [, OWNER, REPO] = match;
-const BRANCH = text('rev-parse --abbrev-ref HEAD');
+const BRANCH = text(['rev-parse', '--abbrev-ref', 'HEAD']);
 
 const version = JSON.parse(fs.readFileSync('manifest.json', 'utf8')).version;
-const TAG = tagArg >= 0 ? argv[tagArg + 1] : 'v' + version;
+let TAG = 'v' + version;
+if (tagArg >= 0) {
+  const next = argv[tagArg + 1];
+  if (!next || next.startsWith('-')) {
+    console.error('--tag 缺少版本号参数（示例：--tag v' + version + '）');
+    process.exit(1);
+  }
+  if (!/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(next)) {
+    console.error('非法标签格式（需为 vX.Y.Z）:', next);
+    process.exit(1);
+  }
+  TAG = next;
+}
+
 const ASSET = 'dist/cx-helper.user.js';
 
 const API = `https://api.github.com/repos/${OWNER}/${REPO}`;
@@ -56,21 +69,35 @@ const call = async (url, method = 'GET', body, allow = []) => {
 
 const releaseBody = () => {
   if (!fs.existsSync('CHANGELOG.md')) return '见仓库 CHANGELOG.md';
-  const src = fs.readFileSync('CHANGELOG.md', 'utf8');
-  const want = TAG.replace(/^v/, '') + ' ';
-  const section = src.split(/\n## /).find((s) => s.startsWith(want));
-  return section ? '## ' + section.split(/\n## /)[0] : '见仓库 CHANGELOG.md';
+  const src = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
+  const escaped = TAG.replace(/^v/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('^' + escaped + '(?:\\s|$)');
+  const section = src.split(/\n## /).slice(1).find((s) => re.test(s));
+  return section ? '## ' + section.trim() : '见仓库 CHANGELOG.md';
+};
+
+const verifyAssetFresh = () => {
+  if (!fs.existsSync(ASSET)) {
+    throw new Error(`缺少构建产物 ${ASSET}，请先运行 node tools/build-userscript.mjs`);
+  }
+  try {
+    execFileSync(process.execPath, ['tools/build-userscript.mjs', '--check'], { stdio: 'pipe' });
+  } catch (_) {
+    throw new Error(`${ASSET} 已过期或与当前源码不同步，请先运行 node tools/build-userscript.mjs`);
+  }
 };
 
 const main = async () => {
-  const ref = await call(`${API}/git/ref/heads/${BRANCH}`);
+  if (!NO_ASSET) verifyAssetFresh();
+
+  const ref = await call(`${API}/git/ref/heads/${encodeURIComponent(BRANCH)}`);
   const headSha = ref.data.object.sha;
   console.log(`仓库 ${OWNER}/${REPO} · ${BRANCH} = ${headSha.slice(0, 7)} · 标签 ${TAG}`);
 
   const tag = await call(`${API}/git/refs`, 'POST', { ref: 'refs/tags/' + TAG, sha: headSha }, [422]);
   console.log(tag.status === 422 ? '标签已存在，跳过' : '标签已创建');
 
-  const found = await call(`${API}/releases/tags/${TAG}`, 'GET', undefined, [404]);
+  const found = await call(`${API}/releases/tags/${encodeURIComponent(TAG)}`, 'GET', undefined, [404]);
   let release = found.status === 200 ? found.data : null;
 
   if (release) {
@@ -89,10 +116,6 @@ const main = async () => {
 
   if (NO_ASSET) {
     console.log('按参数跳过附件上传');
-    return;
-  }
-  if (!fs.existsSync(ASSET)) {
-    console.log('缺少构建产物', ASSET, '（先跑 node tools/build-userscript.mjs）');
     return;
   }
 

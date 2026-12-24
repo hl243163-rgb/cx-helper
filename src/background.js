@@ -3,18 +3,110 @@ importScripts('shared/defaults.js');
 
 const PRESETS = self.CX_PROVIDERS || {};
 const DEFAULT_CFG = self.CX_DEFAULTS;
+const FALLBACK_VERSION = '1.5.4';
+const ALLOWED_STATUS_KEYS = new Set(['video', 'exam', 'batch']);
+const ALLOWED_CMDS = new Set(['next', 'scroll', 'mark', 'unmark', 'solve', 'submit', 'collect', 'scan']);
+const MAX_QUESTIONS = 10;
+const MAX_QUESTION_LEN = 1200;
+const MAX_KIND_LEN = 40;
+const MAX_OPTIONS = 12;
+const MAX_OPTION_LEN = 300;
+const MAX_PROMPT_CHARS = 12000;
+const MAX_TIKU_Q_LEN = 1200;
+const MAX_TIKU_TYPE_LEN = 40;
 
-chrome.runtime.onInstalled.addListener(async () => {
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+const deepMerge = (base, patch) => {
+  if (!patch || typeof patch !== 'object') return base;
+  Object.keys(patch).forEach((k) => {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+    const v = patch[k];
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      base[k] = deepMerge(base[k] && typeof base[k] === 'object' ? base[k] : {}, v);
+    } else {
+      base[k] = v;
+    }
+  });
+  return base;
+};
+
+const isLoopbackHost = (host) => {
+  const h = String(host || '').toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+};
+
+const isContentOriginHost = (host) => /(?:^|\.)chaoxing\.com$/i.test(String(host || ''));
+
+const validateEndpointUrl = (rawUrl) => {
+  let u;
+  try { u = new URL(String(rawUrl || '').trim()); } catch (_) { return { ok: false, error: '接口 URL 格式无效' }; }
+  if (u.username || u.password) return { ok: false, error: '接口 URL 不允许内嵌凭证' };
+  if (u.protocol === 'https:') {
+    if (isContentOriginHost(u.hostname)) return { ok: false, error: '禁止向课程站域名发送 API 请求' };
+    return { ok: true, url: u };
+  }
+  if (u.protocol === 'http:' && isLoopbackHost(u.hostname)) {
+    return { ok: true, url: u };
+  }
+  return { ok: false, error: '仅允许 HTTPS 地址或本机回环地址（127.0.0.1 / localhost），拒绝明文 HTTP 传输' };
+};
+
+/** 迁移旧版本中存放在 cx_cfg 里的明文密钥到独立键 cx_secrets */
+const migrateLegacySecrets = async () => {
   try {
-    const cur = await chrome.storage.local.get(['cx_cfg']);
+    const cur = await chrome.storage.local.get(['cx_cfg', 'cx_secrets']);
     if (!cur.cx_cfg) {
-      await chrome.storage.local.set({ cx_cfg: JSON.parse(JSON.stringify(DEFAULT_CFG)) });
+      const initial = clone(DEFAULT_CFG);
+      initial.ai.apiKey = '';
+      initial.ai.hasKey = false;
+      initial.tiku.headers = '';
+      await chrome.storage.local.set({ cx_cfg: initial });
+      return;
+    }
+    const cfg = cur.cx_cfg;
+    const sec = (cur.cx_secrets && typeof cur.cx_secrets === 'object') ? Object.assign({}, cur.cx_secrets) : {};
+    let dirtyCfg = false;
+    let dirtySec = false;
+
+    const legacyKey = String((cfg.ai && cfg.ai.apiKey) || '').trim();
+    if (legacyKey) {
+      if (!sec.aiApiKey) { sec.aiApiKey = legacyKey; dirtySec = true; }
+      cfg.ai.apiKey = '';
+      cfg.ai.hasKey = true;
+      dirtyCfg = true;
+    } else if (cfg.ai && typeof cfg.ai.hasKey !== 'boolean') {
+      cfg.ai.hasKey = !!String(sec.aiApiKey || '').trim();
+      dirtyCfg = true;
+    }
+
+    const legacyHeaders = String((cfg.tiku && cfg.tiku.headers) || '').trim();
+    if (legacyHeaders) {
+      if (!sec.tikuHeaders) { sec.tikuHeaders = legacyHeaders; dirtySec = true; }
+      cfg.tiku.headers = '';
+      dirtyCfg = true;
+    }
+
+    if (dirtySec || dirtyCfg) {
+      const update = {};
+      if (dirtyCfg) update.cx_cfg = cfg;
+      if (dirtySec) update.cx_secrets = sec;
+      await chrome.storage.local.set(update);
     }
   } catch (_) {}
+};
+
+chrome.runtime.onInstalled.addListener(() => {
+  void migrateLegacySecrets();
 });
+void migrateLegacySecrets();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
+  if (!sender || sender.id !== chrome.runtime.id) {
+    sendResponse({ error: '未授权的调用来源' });
+    return;
+  }
 
   if (msg.type === 'cx_ai_answer') {
     handleAi(msg.payload).then(sendResponse).catch((e) => sendResponse({ error: String((e && e.message) || e) }));
@@ -33,8 +125,52 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'cx_frame_to_top') {
+    const tabId = sender.tab && sender.tab.id;
+    const payload = msg.payload;
+    if (tabId == null || !payload || typeof payload !== 'object') {
+      sendResponse({ ok: false });
+      return;
+    }
+    const okType =
+      (payload.type === 'status' && ALLOWED_STATUS_KEYS.has(payload.key)) ||
+      (payload.type === 'log' && payload.line && typeof payload.line === 'object') ||
+      (payload.type === 'cmd' && payload.cmd === 'next');
+    if (!okType) {
+      sendResponse({ ok: false });
+      return;
+    }
+    try {
+      chrome.tabs.sendMessage(tabId, { type: 'cx_top_relay', payload }, { frameId: 0 }, () => {
+        void chrome.runtime.lastError;
+        sendResponse({ ok: true });
+      });
+    } catch (_) {
+      sendResponse({ ok: false });
+    }
+    return true;
+  }
+
+  if (msg.type === 'cx_frame_broadcast') {
+    const tabId = sender.tab && sender.tab.id;
+    const payload = msg.payload;
+    if (tabId == null || sender.frameId !== 0 || !payload || payload.type !== 'cmd' || !ALLOWED_CMDS.has(payload.cmd)) {
+      sendResponse({ ok: false });
+      return;
+    }
+    try {
+      chrome.tabs.sendMessage(tabId, { type: 'cx_cmd_relay', payload }, () => {
+        void chrome.runtime.lastError;
+        sendResponse({ ok: true });
+      });
+    } catch (_) {
+      sendResponse({ ok: false });
+    }
+    return true;
+  }
+
   if (msg.type === 'cx_ping') {
-    const ver = (() => { try { return chrome.runtime.getManifest().version; } catch (_) { return '1.5.3'; } })();
+    const ver = (() => { try { return chrome.runtime.getManifest().version; } catch (_) { return FALLBACK_VERSION; } })();
     sendResponse({ ok: true, version: ver });
     return true;
   }
@@ -42,12 +178,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 /* ---------------- 公共 ---------------- */
 const getCfg = async () => {
-  const { cx_cfg } = await chrome.storage.local.get(['cx_cfg']);
-  return cx_cfg || DEFAULT_CFG;
+  const data = await chrome.storage.local.get(['cx_cfg', 'cx_secrets']);
+  const cfg = deepMerge(clone(DEFAULT_CFG), (data && data.cx_cfg) || {});
+  const sec = (data && data.cx_secrets && typeof data.cx_secrets === 'object') ? data.cx_secrets : {};
+  const secretKey = String(sec.aiApiKey || '').trim();
+  if (secretKey) cfg.ai.apiKey = secretKey;
+  const secretHeaders = String(sec.tikuHeaders || '').trim();
+  if (secretHeaders) cfg.tiku.headers = secretHeaders;
+  else if (!String(cfg.tiku.headers || '').trim()) cfg.tiku.headers = DEFAULT_CFG.tiku.headers;
+  return cfg;
 };
 
 const getOrigin = (url) => {
-  try { return new URL(url).origin + '/*'; } catch (_) { return ''; }
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return u.protocol + '//' + u.hostname + '/*';
+  } catch (_) {
+    return '';
+  }
 };
 
 const permitted = async (url) => {
@@ -56,26 +205,40 @@ const permitted = async (url) => {
   try { return await chrome.permissions.contains({ origins: [pattern] }); } catch (_) { return false; }
 };
 
-/** 带超时（覆盖响应体读取） + 429/5xx 重试的 fetch */
-const fetchWithRetry = async (url, options, timeoutMs, retries) => {
-  const max = retries == null ? 1 : retries;
+/** 带超时（覆盖响应体读取） + 429/5xx 重试与总预算控制的 fetch */
+const fetchWithRetry = async (url, options, timeoutMs, retries, budget) => {
+  const max = Math.max(0, retries == null ? 1 : retries);
+  const perAttemptMs = Math.min(60000, Math.max(1000, Number(timeoutMs) || 30000));
   let lastErr = null;
 
   for (let attempt = 0; attempt <= max; attempt++) {
+    if (budget) {
+      if (budget.remaining <= 0) return { error: '请求重试预算已耗尽' };
+      const leftMs = budget.deadline - Date.now();
+      if (leftMs <= 500) return { error: '请求总超时' };
+      budget.remaining -= 1;
+    }
+    const waitMs = budget ? Math.min(perAttemptMs, Math.max(500, budget.deadline - Date.now())) : perAttemptMs;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs || 30000);
+    const timer = setTimeout(() => controller.abort(), waitMs);
     try {
       const res = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
       const text = await res.text();
       if (res.status === 429 || res.status >= 500) {
         lastErr = new Error('HTTP ' + res.status);
-        if (attempt < max) { clearTimeout(timer); await new Promise((r) => setTimeout(r, 900)); continue; }
+        if (attempt < max && (!budget || (budget.remaining > 0 && budget.deadline - Date.now() > 1500))) {
+          clearTimeout(timer);
+          await new Promise((r) => setTimeout(r, 900));
+          continue;
+        }
         return { status: res.status, ok: res.ok, text: text };
       }
       return { status: res.status, ok: res.ok, text: text };
     } catch (e) {
       lastErr = e;
-      if (attempt >= max) return { error: (e && e.name === 'AbortError') ? '请求超时' : ((e && e.message) || String(e)) };
+      if (attempt >= max || (budget && (budget.remaining <= 0 || budget.deadline - Date.now() <= 1500))) {
+        return { error: (e && e.name === 'AbortError') ? '请求超时' : ((e && e.message) || String(e)) };
+      }
       await new Promise((r) => setTimeout(r, 700));
     } finally {
       clearTimeout(timer);
@@ -110,21 +273,29 @@ const SYSTEM_PROMPT = [
   '6) 不确定也要给出最可能的答案，禁止留空。'
 ].join('\n');
 
+const clampText = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
+
 const buildUserPrompt = (questions) => {
-  const lines = ['共 ' + questions.length + ' 题，请逐题作答：'];
-  questions.forEach((q, i) => {
-    const idx = q.i != null ? q.i : i + 1;
+  const list = Array.isArray(questions) ? questions.slice(0, MAX_QUESTIONS) : [];
+  const lines = ['共 ' + list.length + ' 题，请逐题作答：'];
+  list.forEach((q, i) => {
+    const idx = q && q.i != null ? q.i : i + 1;
+    const kind = clampText(q && q.kind, MAX_KIND_LEN) || '未知';
+    const stem = clampText(q && q.question, MAX_QUESTION_LEN);
+    const opts = Array.isArray(q && q.options)
+      ? q.options.slice(0, MAX_OPTIONS).map((o) => clampText(o, MAX_OPTION_LEN)).filter(Boolean)
+      : [];
     lines.push('');
-    lines.push('[' + idx + '] 题型：' + (q.kind || '未知'));
-    lines.push('题干：' + q.question);
-    if (q.options && q.options.length) {
+    lines.push('[' + idx + '] 题型：' + kind);
+    lines.push('题干：' + stem);
+    if (opts.length) {
       lines.push('选项：');
-      q.options.forEach((o) => lines.push('  ' + o));
+      opts.forEach((o) => lines.push('  ' + o));
     } else {
       lines.push('选项：（无，按题型直接给答案）');
     }
   });
-  return lines.join('\n');
+  return lines.join('\n').slice(0, MAX_PROMPT_CHARS);
 };
 
 const resolveAi = (ai) => {
@@ -135,7 +306,7 @@ const resolveAi = (ai) => {
     model: String(ai.model || preset.model || 'deepseek-chat').trim(),
     key: String(ai.apiKey || '').trim(),
     temperature: Number(ai.temperature) || 0,
-    timeout: Number(ai.timeoutMs) || 30000,
+    timeout: Math.min(60000, Math.max(3000, Number(ai.timeoutMs) || 30000)),
     jsonMode: ai.jsonMode !== false
   };
 };
@@ -219,6 +390,8 @@ async function handleAi(payload) {
 
   const r = resolveAi(ai);
   if (!r.baseUrl) return { error: '未填写 Base URL' };
+  const urlCheck = validateEndpointUrl(r.baseUrl);
+  if (!urlCheck.ok) return { error: urlCheck.error };
   if (!r.key) return { error: '未填写 API Key（DeepSeek 控制台可创建）' };
 
   const questions = Array.isArray(payload.questions) && payload.questions.length
@@ -226,7 +399,7 @@ async function handleAi(payload) {
     : (payload.question ? [{ i: 1, question: payload.question, kind: payload.kind, options: payload.options }] : []);
 
   if (!questions.length) return { error: '没有题目' };
-  if (questions.length > 10) return { error: '单次最多 10 题' };
+  if (questions.length > MAX_QUESTIONS) return { error: '单次最多 10 题' };
 
   if (!(await permitted(r.baseUrl))) {
     return { error: '未授权访问 ' + r.baseUrl + '，请在设置页重新开关一次 AI 以触发授权' };
@@ -247,15 +420,16 @@ async function handleAi(payload) {
   };
 
   const url = r.baseUrl + '/chat/completions';
-  const sendReq = (useJsonMode) => fetchWithRetry(url, {
+  const budget = { remaining: 2, deadline: Date.now() + Math.min(r.timeout * 2, 65000) };
+  const sendReq = (useJsonMode, maxRetries) => fetchWithRetry(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + r.key },
     body: JSON.stringify(makeBody(useJsonMode))
-  }, r.timeout, 1);
+  }, r.timeout, maxRetries, budget);
 
-  let out = await sendReq(r.jsonMode);
-  if (!out.error && !out.ok && out.status === 400 && r.jsonMode && /response_format|json_object/i.test(out.text || '')) {
-    out = await sendReq(false);
+  let out = await sendReq(r.jsonMode, 1);
+  if (!out.error && !out.ok && out.status === 400 && r.jsonMode && budget.remaining > 0 && /response_format|json_object/i.test(out.text || '')) {
+    out = await sendReq(false, 0);
   }
 
   if (out.error) return { error: out.error };
@@ -338,6 +512,8 @@ async function queryTiku(payload) {
   const t = cfg.tiku || {};
   if (!t.enabled) return { error: '外部题库未启用' };
   if (!t.url) return { error: '未填写题库接口地址' };
+  const urlCheck = validateEndpointUrl(t.url);
+  if (!urlCheck.ok) return { error: urlCheck.error };
 
   if (!(await permitted(t.url))) {
     return { error: '未授权访问 ' + t.url + '，请在设置页重新开关一次外部题库' };
@@ -347,8 +523,8 @@ async function queryTiku(payload) {
   try { headers = JSON.parse(t.headers || '{}'); } catch (_) {}
   if (!headers || typeof headers !== 'object' || Array.isArray(headers)) headers = {};
 
-  const qRaw = String((payload && payload.question) || '');
-  const typeRaw = String((payload && payload.type) || '');
+  const qRaw = clampText(payload && payload.question, MAX_TIKU_Q_LEN);
+  const typeRaw = clampText(payload && payload.type, MAX_TIKU_TYPE_LEN);
   const method = String(t.method || 'POST').toUpperCase();
   const bodyTpl = String(t.body || '{"question":"{{q}}","type":"{{type}}"}');
   const filled = bodyTpl
@@ -382,7 +558,8 @@ async function queryTiku(payload) {
     options.body = filled;
   }
 
-  const out = await fetchWithRetry(url, options, Number(t.timeoutMs) || 6000, 0);
+  const timeoutMs = Math.min(30000, Math.max(1000, Number(t.timeoutMs) || 6000));
+  const out = await fetchWithRetry(url, options, timeoutMs, 0);
   if (out.error) return { error: out.error };
   if (!out.ok) return { error: 'HTTP ' + out.status };
 
@@ -394,4 +571,17 @@ async function queryTiku(payload) {
   return { answer: answer };
 }
 
-self.__cxBgTest = { parseAnswers, pickAnswer, looksLikeAnswer, resolveAi };
+if (typeof self.__cxBgTestHook === 'function') {
+  self.__cxBgTestHook({
+    parseAnswers,
+    pickAnswer,
+    looksLikeAnswer,
+    resolveAi,
+    validateEndpointUrl,
+    buildUserPrompt,
+    deepMerge,
+    getOrigin,
+    handleAi,
+    queryTiku
+  });
+}

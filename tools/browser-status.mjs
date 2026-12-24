@@ -32,7 +32,7 @@ const BROWSERS = [
   { key: 'chrome', label: 'Google Chrome', dir: path.join(LOCAL, 'Google', 'Chrome', 'User Data') }
 ];
 
-const KEYS = ['cx_cfg', 'cx_bank', 'cx_bank_off', 'cx_conflicts', 'cx_pending', 'cx_todo', 'cx_batch'];
+const KEYS = ['cx_cfg', 'cx_secrets', 'cx_bank', 'cx_bank_off', 'cx_conflicts', 'cx_pending', 'cx_todo', 'cx_batch'];
 
 const ALPHA = 'abcdefghijklmnop';
 const idFromPath = (p) => {
@@ -101,12 +101,11 @@ const findEntries = (profileDir) => {
   return hits;
 };
 
-/** 从一段（可能不完整的）JSON 文本里切出 "key":{...} 对象 */
-const sliceObject = (raw, key) => {
-  const anchor = raw.indexOf('"' + key + '":{');
-  if (anchor < 0) return null;
+/** 从指定锚点之后切出首个平衡 JSON 对象 */
+const sliceBalancedJson = (raw, fromIndex) => {
+  const start = raw.indexOf('{', fromIndex);
+  if (start < 0) return null;
 
-  let start = raw.indexOf('{', anchor);
   let depth = 0;
   let inStr = false;
   let esc = false;
@@ -131,10 +130,17 @@ const sliceObject = (raw, key) => {
   return null;
 };
 
-/** 读 storage 目录：体积、键命中、可还原的配置片段 */
+/** 从一段（可能不完整的）JSON 文本里切出 "key":{...} 对象 */
+const sliceObject = (raw, key) => {
+  const anchor = raw.indexOf('"' + key + '":{');
+  if (anchor < 0) return null;
+  return sliceBalancedJson(raw, anchor);
+};
+
+/** 读 storage 目录：体积、键命中、可还原的配置片段（raw 仅停留在局部变量，绝不挂载到返回值） */
 const inspectStorage = (profileDir, id) => {
   const dir = path.join(profileDir, 'Local Extension Settings', id);
-  const out = { dir, exists: fs.existsSync(dir), bytes: 0, mtime: '', keys: {}, config: null, raw: '' };
+  const out = { dir, exists: fs.existsSync(dir), bytes: 0, mtime: '', keys: {}, config: null };
 
   if (!out.exists) return out;
 
@@ -146,6 +152,7 @@ const inspectStorage = (profileDir, id) => {
     });
   } catch (_) {}
 
+  let raw = '';
   try {
     const dataFiles = fs.readdirSync(dir)
       .filter((f) => /\.(?:log|ldb)$/i.test(f))
@@ -156,32 +163,42 @@ const inspectStorage = (profileDir, id) => {
         return { full, mtime };
       })
       .sort((a, b) => a.mtime - b.mtime);
-    out.raw = dataFiles.map((f) => {
+    raw = dataFiles.map((f) => {
       try { return fs.readFileSync(f.full).toString('latin1'); } catch (_) { return ''; }
     }).join('\n');
   } catch (_) {}
 
-  KEYS.forEach((k) => { out.keys[k] = out.raw ? out.raw.split(k).length - 1 : 0; });
+  KEYS.forEach((k) => { out.keys[k] = raw ? raw.split(k).length - 1 : 0; });
 
   /* 从日志里还原配置字段（不打印敏感值；取最后一次写入） */
-  const lastIndex = (needle) => out.raw.lastIndexOf(needle);
   const fromLast = (key) => {
-    const idx = lastIndex('"' + key + '":{');
+    const idx = raw.lastIndexOf('"' + key + '":{');
     if (idx < 0) return null;
-    return sliceObject(out.raw.slice(idx), key);
+    return sliceObject(raw.slice(idx), key);
+  };
+
+  const fromLastStorageKey = (storageKey) => {
+    const idx = raw.lastIndexOf(storageKey + '{');
+    if (idx < 0) return null;
+    return sliceBalancedJson(raw, idx + storageKey.length);
   };
 
   const ai = fromLast('ai');
   const video = fromLast('video');
   const exam = fromLast('exam');
+  const sec = fromLastStorageKey('cx_secrets');
 
-  if (ai || video || exam) {
+  if (ai || video || exam || sec) {
+    const apiKeyFilled = !!(
+      (sec && String(sec.aiApiKey || '').trim().length > 3) ||
+      (ai && (ai.hasKey === true || String(ai.apiKey || '').trim().length > 3))
+    );
     out.config = {
       ai_enabled: !!(ai && ai.enabled),
       provider: (ai && ai.provider) || '',
       model: (ai && ai.model) || '',
       baseUrl: (ai && ai.baseUrl) || '',
-      api_key_filled: !!(ai && String(ai.apiKey || '').length > 3),
+      api_key_filled: apiKeyFilled,
       video_speed: video && video.speed != null ? String(video.speed) : '',
       exam_guard: exam && typeof exam.guard === 'boolean' ? exam.guard : null
     };

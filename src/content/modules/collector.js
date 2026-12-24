@@ -76,6 +76,7 @@
     },
 
     async add(url, info) {
+      if (!CXP.isChaoxingUrl(url)) return false;
       await this.load();
       const key = pageKey(url);
       if (!key) return false;
@@ -214,10 +215,11 @@
     let conflicted = 0;
 
     for (let i = 0; i < items.length; i++) {
-      const r = await CXP.bank.record(items[i].q, items[i].answer, items[i].type, course, { force: true, source: 'collect' });
+      const r = await CXP.bank.record(items[i].q, items[i].answer, items[i].type, course, { force: true, source: 'collect', deferPersist: true });
       if (r === 'updated') conflicted++;
       changed++;
     }
+    if (changed) await CXP.bank.persist();
 
     await todo.remove(location.href);
 
@@ -257,8 +259,7 @@
 
       CXP.qa(sel).forEach((a) => {
         const href = a.href || '';
-        if (!/^https?:/.test(href)) return;
-        if (!/chaoxing\.com|\.edu\.cn/.test(href)) return;
+        if (!CXP.isChaoxingUrl(href)) return;
         if (seen.has(href)) return;
         seen.add(href);
         out.push(href);
@@ -315,7 +316,11 @@
         CXP.log('待办里没有页面', 'warn');
         return 0;
       }
-      const urls = todo.list.map((t) => t.url).slice(0, Number(CXP.cfg.collector.batchMaxPages) || 60);
+      const urls = todo.list.map((t) => t.url).filter(CXP.isChaoxingUrl).slice(0, Number(CXP.cfg.collector.batchMaxPages) || 60);
+      if (!urls.length) {
+        CXP.log('待办里没有有效的学习通链接', 'warn');
+        return 0;
+      }
       await this.save({
         urls: urls,
         i: 0,
@@ -344,6 +349,11 @@
       if (st.i >= st.urls.length) { await this.finish(st); return; }
 
       const target = st.urls[st.i];
+      if (!CXP.isChaoxingUrl(target)) {
+        CXP.log('批量采集队列包含无效链接，已自动中止', 'error');
+        await this.clear();
+        return;
+      }
       if (!this.samePage(target)) {
         if (CXP.cooldown('batch-idle', 60000)) {
           CXP.log('批量采集待续：当前页不在队列里，回到列表页重开或手动打开下一个回看页', 'warn');
@@ -368,8 +378,14 @@
       CXP.toTop({ type: 'status', key: 'batch', value: { total: st.urls.length, i: st.i, added: st.added, todo: todo.list.length } });
 
       if (st.i < st.urls.length) {
+        const nextUrl = st.urls[st.i];
+        if (!CXP.isChaoxingUrl(nextUrl)) {
+          CXP.log('下一条队列链接无效，已停止批量采集', 'error');
+          await this.clear();
+          return;
+        }
         await CXP.sleep(700);
-        location.href = st.urls[st.i];
+        location.href = nextUrl;
       } else {
         await this.finish(st);
       }
@@ -385,7 +401,7 @@
         CXP.log('待办重跑结束，剩余待办 ' + todo.list.length + ' 个', 'info');
         return;
       }
-      if (st.listUrl && location.href !== st.listUrl) {
+      if (st.listUrl && CXP.isChaoxingUrl(st.listUrl) && location.href !== st.listUrl) {
         await CXP.sleep(700);
         location.href = st.listUrl;
       }

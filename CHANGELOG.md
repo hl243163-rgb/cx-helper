@@ -2,6 +2,36 @@
 
 本项目遵循语义化版本（`主.次.修订`）。所有时间均为本地发布日。
 
+## 1.5.4 · 防御性安全加固、权限收窄、稳定性与构建工具链修复
+
+**防御性安全与隐私保护**
+
+- **监控脚本防明文泄密（`tools/browser-status.mjs`）**：移除 `inspectStorage()` 返回对象上的 `raw` 字段（仅保留局部读取变量），确保 `--json` 绝不泄出含明文 `apiKey` / `tiku.headers` 的原始 LevelDB 内容。
+- **密钥隔离与禁止降级宿主存储（`util.js` / `config.js` / `background.js` / `popup.js`）**：
+  - `CXP.store.set()` / `getMany()` 严格校验 `chrome.runtime.lastError`；扩展模式（`CXP.hasExt`）出错或上下文失效时调用 `CXP.markStale()` 并返回 `false`，**绝不降级写入宿主网页 `window.localStorage`**；
+  - 将 `ai.apiKey` 与 `tiku.headers` 分离至独立存储键 `cx_secrets`（旧版自动迁移），内容脚本侧不持有明文密钥；
+  - 油猴构建切换为 `@grant GM_getValue` / `@grant GM_setValue` 沙箱存储，与宿主页面 `localStorage` 隔离。
+- **跨 frame 通信加固（`util.js` / `boot.js` / `panel.js` / `background.js`）**：
+  - 扩展模式改用隔离世界 `chrome.runtime` / `chrome.tabs` 经由后台中继，彻底停用内容脚本侧 `window.postMessage` 监听，杜绝宿主页面伪造指令；
+  - 油猴模式移除 `targetOrigin: '*'`，按 `e.origin` 与窗口父子关系严格校验，并对 `P.remote` 键实行显式白名单（`video` / `exam` / `batch`）。
+- **权限收窄与防点击劫持（`manifest.json` / `panel.js` / `background.js`）**：
+  - `web_accessible_resources` 移除 `src/popup/*` 与 `src/content/ui/*`，面板「设置」统一经 `cx_open_options` 由后台打开；
+  - 静态 `host_permissions` / `content_scripts.matches` 移除泛匹配 `*://*.edu.cn/*`，收窄为显式超星域名（`*://*.chaoxing.com/*`、`*://*.fanya.chaoxing.com/*`）；`optional_host_permissions` 移除明文泛匹配 `http://*/*`（仅允许 `https://*/*` 与本机回环 `127.0.0.1` / `localhost`）；
+  - `background.js` 校验 `sender.id === chrome.runtime.id`，强制接口仅允许 HTTPS 或本机回环并拒绝课程站域名，`getCfg()` 深合并默认配置，限制 AI Prompt 字段与总字符长度及总重试预算，移除生产环境 `self.__cxBgTest` 全局暴露。
+- **严格 URL 校验（`util.js` / `collector.js` / `popup.js`）**：使用 `new URL()` 严格校验 `http:` / `https:` 协议与 `chaoxing.com` 主机后缀，替换易被查询串绕过的子串正则；待办跳转与批量队列导航前均校验链接合法性。
+- **发布脚本凭证与命令注入修复（`tools/publish.sh` / `tools/push-api.mjs` / `PUBLISH.md`）**：
+  - `publish.sh` 仅从 `GITHUB_TOKEN` 环境变量读取 token（移除位置参数 `$1`）、`curl` 改用 `--config -` 经 stdin 传鉴权头、`git push` 改用临时 `GIT_ASKPASS`（移除 `base64 -w0` 与 `-c http.extraheader`）、修正 `DEFAULT_OWNER="hl243163-rgb"`、不再使用 `git add -A`；
+  - `push-api.mjs` 全面改用 `execFileSync('git', [...])` 消除命令注入，改从 `git ls-tree -r -z HEAD` 读取已提交快照与真实文件模式（`100644`/`100755`），检查 `tree.truncated` 防误删，修复含点仓库名解析；
+  - `PUBLISH.md` 移除内嵌 PAT 的 URL 推送示例。
+
+**稳定性、构建与 CI**
+
+- **题库与设置页稳定性（`bank.js` / `popup.js`）**：落盘与导出剥离运行期 `_k` 字段节省空间；`bank.import()` 使用 `Map`/`Set` 实现 O(1) 查重与批内去重；采集入库改为单页批量后统一落盘；`popup.js` 文本输入 300ms 防抖保存、`syncInputs()` 跳过正在编辑的 `document.activeElement`、冲突按稳定规范化键裁决、移除重复 `renderConflicts()` 调用并同步版本号。
+- **定时器门控与异常处理（`boot.js` / `panel.js`）**：扩展上下文失效时自动停止 `setInterval`，总开关关闭时门控轮询；为全部异步指令处理补充 `.catch()`；修正 `renderReview()` 多余参数。
+- **跨平台构建与 CI（`tools/build-userscript.mjs` / `tools/release.mjs` / `tools/validate.mjs` / `.github/workflows/ci.yml`）**：统一归一化 `\n` 换行符保证 Windows/Linux 构建字节一致，新增 `--check` 校验；`release.mjs` 补齐 `--tag` 校验、`CHANGELOG.md` 标题匹配修复与 `dist/` 新鲜度校验；CI 增加 `permissions: contents: read` 与 `dist/` 同步门禁。
+
+**测试**：183 条断言（`node tools/selftest.mjs`），`node tools/validate.mjs` 0 error / 0 warn。
+
 ## 1.5.3 · 深度排障修复：mooc2 选中态、顶层面板状态、防误提交与 AI/题库健壮性
 
 **修复**
@@ -45,11 +75,6 @@
 - 重新生成用户脚本，允许脚本管理器向匹配规则的课件 iframe 注入。
 
 **测试**：128 条断言（`node tools/selftest.mjs`）。
-
-- 修正课件翻页冷却判断，识别可滚动的文档容器本身，并限制外层页面只在文档区域内操作。
-- 题库答题缓存按课程和完整题干区分，题库更新与开关切换后重新匹配，最多缓存 512 条。
-- 内容脚本与设置页直接应用题库存储变更，页面初始化时合并读取题库相关数据。
-- 重新生成用户脚本，允许脚本管理器向符合匹配规则的课件 iframe 注入。
 
 ## 1.5.1 · 修正：文档/PPT 帧不该被跳过
 

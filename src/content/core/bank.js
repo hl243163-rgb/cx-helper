@@ -24,6 +24,16 @@
     t: it.t || Date.now()
   });
 
+  /** 落盘/导出时剥离运行期缓存字段 _k，显著节省存储空间 */
+  const serializeItem = (it) => ({
+    q: it.q,
+    answer: it.answer,
+    type: it.type || '',
+    course: it.course || '',
+    source: it.source || 'import',
+    t: it.t || 0
+  });
+
   const bank = (CXP.bank = {
     items: [],
     pending: [],
@@ -68,20 +78,32 @@
 
     async persist() {
       this.revision++;
-      await CXP.store.set(KEY_BANK, { version: 3, updated: Date.now(), items: this.items });
+      const ok = await CXP.store.set(KEY_BANK, {
+        version: 3,
+        updated: Date.now(),
+        items: this.items.map(serializeItem)
+      });
+      if (!ok) CXP.log('题库落盘失败（可能超出存储配额或扩展上下文失效）', 'error');
+      return ok;
     },
 
     async persistPending() {
-      await CXP.store.set(KEY_PENDING, this.pending.slice(-500));
+      const ok = await CXP.store.set(KEY_PENDING, this.pending.slice(-500));
+      if (!ok) CXP.log('待补清单落盘失败', 'warn');
+      return ok;
     },
 
     async persistDisabled() {
       this.revision++;
-      await CXP.store.set(KEY_OFF, this.disabled);
+      const ok = await CXP.store.set(KEY_OFF, this.disabled);
+      if (!ok) CXP.log('课程停用状态落盘失败', 'warn');
+      return ok;
     },
 
     async persistConflicts() {
-      await CXP.store.set(KEY_CONFLICT, this.conflicts.slice(-300));
+      const ok = await CXP.store.set(KEY_CONFLICT, this.conflicts.slice(-300));
+      if (!ok) CXP.log('冲突清单落盘失败', 'warn');
+      return ok;
     },
 
     /* ---------------- 课程维度 ---------------- */
@@ -190,7 +212,21 @@
       CXP.log('题库冲突：' + q.slice(0, 24) + '… 旧「' + entry.oldAnswer + '」新「' + entry.newAnswer + '」', 'warn');
     },
 
-    async resolveConflict(index, useNew) {
+    conflictKey(c) {
+      if (!c) return '';
+      return CXP.norm(c.q) + '\0' + canon(c.newAnswer);
+    },
+
+    async resolveConflict(target, useNew) {
+      let index = -1;
+      if (typeof target === 'number') {
+        index = target;
+      } else if (typeof target === 'string') {
+        index = this.conflicts.findIndex((c) => this.conflictKey(c) === target);
+      } else if (target && typeof target === 'object') {
+        const want = this.conflictKey(target);
+        index = this.conflicts.findIndex((c) => this.conflictKey(c) === want);
+      }
       const c = this.conflicts[index];
       if (!c) return false;
       if (useNew) {
@@ -236,6 +272,7 @@
     async record(question, answer, type, course, opts) {
       const key = CXP.norm(question);
       if (!key) return 'same';
+      const defer = !!(opts && opts.deferPersist);
       const exist = this.items.find((it) => keyOf(it) === key);
 
       if (exist) {
@@ -244,13 +281,13 @@
 
         if (sameAnswer(exist.answer, answer)) {
           exist.answer = String(answer);
-          await this.persist();
+          if (!defer) await this.persist();
           return 'same';
         }
 
         if (opts && opts.force) {
           exist.answer = String(answer);
-          await this.persist();
+          if (!defer) await this.persist();
           return 'updated';
         }
 
@@ -267,7 +304,7 @@
       const item = normalize({ q: question, answer: answer, type: type || '', course: course || '', source: (opts && opts.source) || 'auto' });
       keyOf(item);
       this.items.push(item);
-      await this.persist();
+      if (!defer) await this.persist();
       return 'added';
     },
 
@@ -345,10 +382,20 @@
       let conflicts = 0;
       const newConflicts = [];
 
+      const byKey = new Map();
+      for (let i = 0; i < bank.items.length; i++) {
+        const k = keyOf(bank.items[i]);
+        if (k && !byKey.has(k)) byKey.set(k, bank.items[i]);
+      }
+      const conflictKeys = new Set();
+      for (let i = 0; i < bank.conflicts.length; i++) {
+        conflictKeys.add(bank.conflictKey(bank.conflicts[i]));
+      }
+
       items.forEach((it) => {
         const key = CXP.norm(it.q);
         if (!key) return;
-        const exist = bank.items.find((x) => keyOf(x) === key);
+        const exist = byKey.get(key);
 
         if (exist) {
           const newAnswer = String(it.answer).trim();
@@ -366,8 +413,9 @@
             return;
           }
 
-          const dup = bank.conflicts.some((c) => CXP.norm(c.q) === key && canon(c.newAnswer) === canon(newAnswer));
-          if (!dup) {
+          const ck = key + '\0' + canon(newAnswer);
+          if (!conflictKeys.has(ck)) {
+            conflictKeys.add(ck);
             newConflicts.push({
               q: exist.q || it.q,
               course: exist.course || it.course || '',
@@ -384,6 +432,7 @@
         const item = normalize(it);
         keyOf(item);
         bank.items.push(item);
+        byKey.set(key, item);
         added++;
       });
 
@@ -403,9 +452,9 @@
     },
 
     exportJson(course) {
-      const items = course === undefined
+      const items = (course === undefined
         ? this.items
-        : this.items.filter((it) => (it.course || '') === course);
+        : this.items.filter((it) => (it.course || '') === course)).map(serializeItem);
       return JSON.stringify({
         version: 3,
         course: course === undefined ? undefined : (course || '未分类'),

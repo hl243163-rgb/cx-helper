@@ -38,42 +38,136 @@
   };
 
   /* ---------------- 扩展 API 降级封装 ---------------- */
-  const hasChrome = () => typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
+  const hasChrome = () => typeof chrome !== 'undefined' && !!(chrome.storage && chrome.storage.local);
+  let cachedSecrets = { aiApiKey: '', tikuHeaders: '' };
+
+  const applySecretsToCfg = (target, sec) => {
+    const s = sec && typeof sec === 'object' ? sec : {};
+    const key = String(s.aiApiKey || (target.ai && target.ai.apiKey) || '').trim();
+    const hdr = String(s.tikuHeaders || (target.tiku && target.tiku.headers) || window.CX_DEFAULTS.tiku.headers);
+    cachedSecrets = { aiApiKey: key, tikuHeaders: hdr };
+    if (target.ai) {
+      target.ai.apiKey = key;
+      target.ai.hasKey = !!key;
+    }
+    if (target.tiku) target.tiku.headers = hdr;
+    return target;
+  };
+
+  const splitCfgAndSecrets = (value) => {
+    const pub = clone(value);
+    const aiApiKey = String((pub.ai && pub.ai.apiKey) || '').trim();
+    const tikuHeaders = String((pub.tiku && pub.tiku.headers) || '');
+    cachedSecrets = { aiApiKey, tikuHeaders };
+    if (pub.ai) {
+      pub.ai.apiKey = '';
+      pub.ai.hasKey = !!aiApiKey;
+    }
+    if (pub.tiku) pub.tiku.headers = '';
+    return { pub, secrets: { aiApiKey, tikuHeaders } };
+  };
 
   const store = {
     readCfg() {
       return new Promise((resolve) => {
         if (hasChrome()) {
-          chrome.storage.local.get(['cx_cfg'], (r) => resolve((r && r.cx_cfg) || null));
+          try {
+            chrome.storage.local.get(['cx_cfg', 'cx_secrets'], (r) => {
+              if (chrome.runtime && chrome.runtime.lastError) return resolve({ cfg: null, secrets: null });
+              resolve({ cfg: (r && r.cx_cfg) || null, secrets: (r && r.cx_secrets) || null });
+            });
+          } catch (_) {
+            resolve({ cfg: null, secrets: null });
+          }
           return;
         }
-        try { resolve(JSON.parse(localStorage.getItem('cx_cfg') || 'null')); } catch (_) { resolve(null); }
+        try {
+          resolve({ cfg: JSON.parse(localStorage.getItem('cx_cfg') || 'null'), secrets: null });
+        } catch (_) {
+          resolve({ cfg: null, secrets: null });
+        }
       });
     },
     writeCfg(value) {
       return new Promise((resolve) => {
         if (hasChrome()) {
-          chrome.storage.local.set({ cx_cfg: value }, () => resolve(true));
+          const { pub, secrets } = splitCfgAndSecrets(value);
+          try {
+            chrome.storage.local.set({ cx_cfg: pub, cx_secrets: secrets }, () => {
+              if (chrome.runtime && chrome.runtime.lastError) return resolve(false);
+              resolve(true);
+            });
+          } catch (_) {
+            resolve(false);
+          }
           return;
         }
-        try { localStorage.setItem('cx_cfg', JSON.stringify(value)); } catch (_) {}
-        resolve(true);
+        try { localStorage.setItem('cx_cfg', JSON.stringify(value)); resolve(true); }
+        catch (_) { resolve(false); }
       });
     }
   };
 
   let cfg = clone(window.CX_DEFAULTS);
+  let saveTimer = null;
+  let pendingSave = false;
+
+  const flushSave = async () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (!pendingSave) return true;
+    pendingSave = false;
+    return store.writeCfg(cfg);
+  };
+
+  const scheduleSave = (delayMs) => {
+    pendingSave = true;
+    if (saveTimer) clearTimeout(saveTimer);
+    if (!delayMs) return flushSave();
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      void flushSave();
+    }, delayMs);
+    return Promise.resolve(true);
+  };
+
+  const isLoopbackHost = (host) => {
+    const h = String(host || '').toLowerCase();
+    return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+  };
+
+  const validateEndpointUrl = (url) => {
+    let u;
+    try { u = new URL(String(url || '').trim()); } catch (_) { return { ok: false, error: '接口地址格式无效' }; }
+    if (u.username || u.password) return { ok: false, error: '接口地址不允许内嵌账号密码' };
+    if (u.protocol === 'https:') {
+      if (/(?:^|\.)chaoxing\.com$/i.test(u.hostname)) return { ok: false, error: '禁止把课程站域名设为接口地址' };
+      return { ok: true, pattern: u.protocol + '//' + u.hostname + '/*' };
+    }
+    if (u.protocol === 'http:' && isLoopbackHost(u.hostname)) {
+      return { ok: true, pattern: u.protocol + '//' + u.hostname + '/*' };
+    }
+    return { ok: false, error: '仅允许 HTTPS 或本机回环地址（127.0.0.1 / localhost），拒绝明文 HTTP' };
+  };
 
   /** 直接在用户手势中请求权限，避免前置 await 丢失 user gesture；已授权时浏览器会直接返回 true */
   const ensureOrigin = async (url) => {
-    let origin;
-    try { origin = new URL(url).origin; } catch (_) { return false; }
-    if (!(typeof chrome !== 'undefined' && chrome.permissions)) return true;
-    const pattern = origin + '/*';
+    const check = validateEndpointUrl(url);
+    if (!check.ok) return { ok: false, error: check.error };
+    if (!(typeof chrome !== 'undefined' && chrome.permissions)) return { ok: true };
+    const pattern = check.pattern;
     try {
-      return await chrome.permissions.request({ origins: [pattern] });
+      const granted = await chrome.permissions.request({ origins: [pattern] });
+      return granted ? { ok: true } : { ok: false, error: '未获得 ' + url + ' 的访问授权' };
     } catch (_) {
-      try { return await chrome.permissions.contains({ origins: [pattern] }); } catch (_2) { return false; }
+      try {
+        const has = await chrome.permissions.contains({ origins: [pattern] });
+        return has ? { ok: true } : { ok: false, error: '未获得 ' + url + ' 的访问授权' };
+      } catch (_2) {
+        return { ok: false, error: '未获得 ' + url + ' 的访问授权' };
+      }
     }
   };
 
@@ -200,10 +294,17 @@
   };
 
   /* ---------------- 配置项绑定 ---------------- */
+  const isTextLike = (el) => {
+    if (!el || el.tagName === 'SELECT') return false;
+    return el.type === 'text' || el.type === 'password' || el.type === 'number' || el.type === 'url' || el.type === 'search';
+  };
+
   const syncInputs = () => {
+    const active = document.activeElement;
     PATH_IDS.forEach((path) => {
       const el = $(path);
       if (!el) return;
+      if (el === active && isTextLike(el)) return;
       const val = getPath(cfg, path);
       if (el.type === 'checkbox') el.checked = !!val;
       else el.value = val == null ? '' : val;
@@ -219,6 +320,7 @@
       if (!el) return;
 
       const ev = el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input';
+      const debounceMs = isTextLike(el) ? 300 : 0;
 
       el.addEventListener(ev, async () => {
         let v = el.type === 'checkbox' ? el.checked : el.value;
@@ -239,48 +341,56 @@
             if ($('ai.baseUrl')) $('ai.baseUrl').value = preset.baseUrl;
             if ($('ai.model')) $('ai.model').value = preset.model;
           }
-          let ok = true;
-          if (cfg.ai.enabled && cfg.ai.baseUrl) ok = await ensureOrigin(cfg.ai.baseUrl);
-          await store.writeCfg(cfg);
+          let perm = { ok: true };
+          if (cfg.ai.enabled && cfg.ai.baseUrl) perm = await ensureOrigin(cfg.ai.baseUrl);
+          await scheduleSave(0);
           if (cfg.ai.enabled) {
-            setAiResult(ok ? '已切换到 ' + preset.label + '，记得填 Key' : '未获得 ' + cfg.ai.baseUrl + ' 的访问授权', ok ? 'ok' : 'err');
+            setAiResult(perm.ok ? '已切换到 ' + preset.label + '，记得填 Key' : perm.error, perm.ok ? 'ok' : 'err');
           }
           return;
         }
 
         if (path === 'ai.enabled' && v) {
-          const ok = await ensureOrigin(cfg.ai.baseUrl);
-          await store.writeCfg(cfg);
-          setAiResult(ok ? '已授权 ' + cfg.ai.baseUrl : '未获得该域名访问授权，AI 兜底会失败', ok ? 'ok' : 'err');
+          const perm = await ensureOrigin(cfg.ai.baseUrl);
+          await scheduleSave(0);
+          setAiResult(perm.ok ? '已授权 ' + cfg.ai.baseUrl : perm.error, perm.ok ? 'ok' : 'err');
           return;
         }
 
         if (path === 'tiku.enabled' && v) {
-          const ok = await ensureOrigin(cfg.tiku.url);
-          await store.writeCfg(cfg);
-          setTikuResult(ok ? '已授权 ' + cfg.tiku.url : '未获得该接口域名的访问授权', ok ? 'ok' : 'err');
+          const perm = await ensureOrigin(cfg.tiku.url);
+          await scheduleSave(0);
+          setTikuResult(perm.ok ? '已授权 ' + cfg.tiku.url : perm.error, perm.ok ? 'ok' : 'err');
           return;
         }
 
-        await store.writeCfg(cfg);
+        await scheduleSave(debounceMs);
       });
+
+      if (debounceMs > 0) {
+        el.addEventListener('blur', () => { void flushSave(); });
+      }
 
       // URL 输入框只在失焦/回车（change）时申请权限，避免每敲一个字符就弹授权框
       if (path === 'ai.baseUrl') {
         el.addEventListener('change', async () => {
+          await flushSave();
           if (!cfg.ai.enabled || !cfg.ai.baseUrl) return;
-          const ok = await ensureOrigin(cfg.ai.baseUrl);
-          setAiResult(ok ? '已授权 ' + cfg.ai.baseUrl : '未获得该域名访问授权，AI 兜底会失败', ok ? 'ok' : 'err');
+          const perm = await ensureOrigin(cfg.ai.baseUrl);
+          setAiResult(perm.ok ? '已授权 ' + cfg.ai.baseUrl : perm.error, perm.ok ? 'ok' : 'err');
         });
       }
       if (path === 'tiku.url') {
         el.addEventListener('change', async () => {
+          await flushSave();
           if (!cfg.tiku.enabled || !cfg.tiku.url) return;
-          const ok = await ensureOrigin(cfg.tiku.url);
-          setTikuResult(ok ? '已授权 ' + cfg.tiku.url : '未获得该接口域名的访问授权', ok ? 'ok' : 'err');
+          const perm = await ensureOrigin(cfg.tiku.url);
+          setTikuResult(perm.ok ? '已授权 ' + cfg.tiku.url : perm.error, perm.ok ? 'ok' : 'err');
         });
       }
     });
+
+    window.addEventListener('beforeunload', () => { void flushSave(); });
   };
 
   /* ---------------- 题库导入导出 ---------------- */
@@ -357,9 +467,9 @@
       }
 
       setAiResult('测试中…');
-      const ok = await ensureOrigin(cfg.ai.baseUrl);
-      if (!ok) return setAiResult('未获得 ' + cfg.ai.baseUrl + ' 的访问授权', 'err');
-      await store.writeCfg(cfg);
+      const perm = await ensureOrigin(cfg.ai.baseUrl);
+      if (!perm.ok) return setAiResult(perm.error, 'err');
+      await scheduleSave(0);
 
       let res = null;
       try {
@@ -394,9 +504,9 @@
       }
 
       setTikuResult('测试中…');
-      const ok = await ensureOrigin(cfg.tiku.url);
-      if (!ok) return setTikuResult('未获得 ' + cfg.tiku.url + ' 的访问授权', 'err');
-      await store.writeCfg(cfg);
+      const perm = await ensureOrigin(cfg.tiku.url);
+      if (!perm.ok) return setTikuResult(perm.error, 'err');
+      await scheduleSave(0);
 
       let res = null;
       try {
@@ -417,7 +527,14 @@
   /* ---------------- 采集待办 ---------------- */
   const readTodo = () => new Promise((resolve) => {
     if (hasChrome()) {
-      chrome.storage.local.get(['cx_todo'], (r) => resolve(Array.isArray(r && r.cx_todo) ? r.cx_todo : []));
+      try {
+        chrome.storage.local.get(['cx_todo'], (r) => {
+          if (chrome.runtime && chrome.runtime.lastError) return resolve([]);
+          resolve(Array.isArray(r && r.cx_todo) ? r.cx_todo : []);
+        });
+      } catch (_) {
+        resolve([]);
+      }
       return;
     }
     try { resolve(JSON.parse(localStorage.getItem('cx_todo') || '[]')); } catch (_) { resolve([]); }
@@ -425,11 +542,18 @@
 
   const writeTodo = (list) => new Promise((resolve) => {
     if (hasChrome()) {
-      chrome.storage.local.set({ cx_todo: list }, () => resolve(true));
+      try {
+        chrome.storage.local.set({ cx_todo: list }, () => {
+          if (chrome.runtime && chrome.runtime.lastError) return resolve(false);
+          resolve(true);
+        });
+      } catch (_) {
+        resolve(false);
+      }
       return;
     }
-    try { localStorage.setItem('cx_todo', JSON.stringify(list)); } catch (_) {}
-    resolve(true);
+    try { localStorage.setItem('cx_todo', JSON.stringify(list)); resolve(true); }
+    catch (_) { resolve(false); }
   });
 
   const renderTodo = (list) => {
@@ -456,8 +580,12 @@
       open.className = 'mini';
       open.textContent = '打开';
       open.addEventListener('click', () => {
+        if (!CXP.isChaoxingUrl(t.url)) {
+          setBatchInfo('已拦截非法待办链接（仅允许学习通 http/https 链接）', 'err');
+          return;
+        }
         if (typeof chrome !== 'undefined' && chrome.tabs) chrome.tabs.create({ url: t.url });
-        else window.open(t.url, '_blank');
+        else window.open(t.url, '_blank', 'noopener,noreferrer');
       });
 
       const del = document.createElement('button');
@@ -511,8 +639,8 @@
       return;
     }
 
-    list.map((c, i) => ({ c: c, i: i })).slice(-30).reverse().forEach((entry) => {
-      const c = entry.c;
+    list.slice(-30).reverse().forEach((c) => {
+      const conflictKey = CXP.bank.conflictKey(c);
       const row = document.createElement('div');
       row.className = 'course-row conflict-row';
 
@@ -531,7 +659,7 @@
       useNew.addEventListener('click', async () => {
         useNew.disabled = true;
         keepOld.disabled = true;
-        await CXP.bank.resolveConflict(entry.i, true);
+        await CXP.bank.resolveConflict(conflictKey, true);
         refreshBank();
       });
 
@@ -541,7 +669,7 @@
       keepOld.addEventListener('click', async () => {
         useNew.disabled = true;
         keepOld.disabled = true;
-        await CXP.bank.resolveConflict(entry.i, false);
+        await CXP.bank.resolveConflict(conflictKey, false);
         renderConflicts();
       });
 
@@ -556,7 +684,6 @@
     if ($('conflictNew')) {
       $('conflictNew').addEventListener('click', async () => {
         const n = await CXP.bank.resolveAllConflicts(true);
-        renderConflicts();
         refreshBank();
         setAiResult('已采用新答案 ' + n + ' 条', 'ok');
       });
@@ -573,7 +700,6 @@
         download(CXP.bank.exportConflicts(), 'cx-conflicts-' + new Date().toISOString().slice(0, 10) + '.json');
       });
     }
-    renderConflicts();
   };
 
   /* ---------------- 批量采集 ---------------- */
@@ -581,9 +707,9 @@
     if (!(typeof chrome !== 'undefined' && chrome.tabs)) return resolve(null);
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const cur = (tabs && tabs[0]) || null;
-      if (cur && cur.url && /chaoxing\.com|\.edu\.cn/i.test(cur.url)) return resolve(cur);
+      if (cur && cur.url && CXP.isChaoxingUrl(cur.url)) return resolve(cur);
       // 选项页在独立标签页打开时，当前活动标签就是设置页本身；改找最近访问的学习通标签页
-      chrome.tabs.query({ url: ['*://*.chaoxing.com/*', '*://*.edu.cn/*'] }, (list) => {
+      chrome.tabs.query({ url: ['*://*.chaoxing.com/*', '*://*.fanya.chaoxing.com/*'] }, (list) => {
         if (!list || !list.length) return resolve(cur);
         list.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
         resolve(list[0]);
@@ -670,8 +796,9 @@
       }
     } catch (_) {}
 
-    const saved = await store.readCfg();
-    cfg = deepMerge(clone(window.CX_DEFAULTS), saved || {});
+    const loaded = await store.readCfg();
+    cfg = deepMerge(clone(window.CX_DEFAULTS), (loaded && loaded.cfg) || {});
+    applySecretsToCfg(cfg, loaded && loaded.secrets);
 
     fillProviderOptions();
     bind();
@@ -690,19 +817,29 @@
     if (hasChrome() && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local') return;
+        if (changes.cx_secrets && changes.cx_secrets.newValue) {
+          const s = changes.cx_secrets.newValue;
+          cachedSecrets = {
+            aiApiKey: String((s && s.aiApiKey) || '').trim(),
+            tikuHeaders: String((s && s.tikuHeaders) || window.CX_DEFAULTS.tiku.headers)
+          };
+          applySecretsToCfg(cfg, cachedSecrets);
+          syncInputs();
+        }
         if (changes.cx_cfg && changes.cx_cfg.newValue) {
           cfg = deepMerge(clone(window.CX_DEFAULTS), changes.cx_cfg.newValue || {});
+          applySecretsToCfg(cfg, cachedSecrets);
           syncInputs();
         }
         if (changes.cx_todo) refreshTodo();
         if (CXP.bank.applyStorageChanges(changes)) {
-          renderConflicts();
           refreshBank();
         }
       });
     }
 
     document.body.classList.toggle('off', !cfg.enabled);
-    $('ver').textContent = 'v' + (CXP.VERSION || '1.3.0');
+    const manifestVer = (() => { try { return chrome.runtime.getManifest().version; } catch (_) { return ''; } })();
+    $('ver').textContent = 'v' + (CXP.VERSION || manifestVer || '1.5.4');
   })();
 })();
