@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: validate + selftest + build
@@ -23,8 +26,14 @@ jobs:
       - name: 逻辑自检
         run: node tools/selftest.mjs
 
+      - name: 校验 userscript 产物与源码同步
+        run: node tools/build-userscript.mjs --check
+
       - name: 构建 userscript
         run: node tools/build-userscript.mjs
+
+      - name: 再次确认 dist 干净同步
+        run: git diff --exit-code dist/cx-helper.user.js
 
       - name: 上传 userscript 产物
         uses: actions/upload-artifact@v4
