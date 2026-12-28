@@ -218,11 +218,13 @@
 
   /* ---------------- 题库 / 课程 ---------------- */
   const refreshBank = () => {
+    if (!CXP.bank) return;
     const list = CXP.bank.courses();
-    $('bankCount').textContent = CXP.bank.items.length;
-    $('pendingCount').textContent = CXP.bank.pending.length;
-    $('courseTotal').textContent = CXP.bank.items.length;
-    $('courseCount').textContent = list.length;
+    const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+    set('bankCount', CXP.bank.items.length);
+    set('pendingCount', CXP.bank.pending.length);
+    set('courseTotal', CXP.bank.items.length);
+    set('courseCount', list.length);
     renderCourses(list);
     renderConflicts();
   };
@@ -299,6 +301,13 @@
     return el.type === 'text' || el.type === 'password' || el.type === 'number' || el.type === 'url' || el.type === 'search';
   };
 
+  const syncModelSelect = () => {
+    const sel = $('aiModelList');
+    if (!sel) return;
+    const m = cfg.ai && cfg.ai.model;
+    sel.value = Array.from(sel.options).some((o) => o.value === m) ? m : '';
+  };
+
   const syncInputs = () => {
     const active = document.activeElement;
     PATH_IDS.forEach((path) => {
@@ -310,6 +319,7 @@
       else el.value = val == null ? '' : val;
     });
     refreshSpeed();
+    syncModelSelect();
     document.body.classList.toggle('off', !cfg.enabled);
   };
 
@@ -329,6 +339,7 @@
         if (path === 'ai.batchSize') v = Math.min(10, Math.max(1, Number(v) || 6));
 
         setPath(cfg, path, v);
+        if (path === 'ai.model') syncModelSelect();
         if (path === 'enabled') document.body.classList.toggle('off', !v);
         if (path === 'video.speed') refreshSpeed();
         if (path === 'exam.guard' && v) setAiResult('');
@@ -395,6 +406,7 @@
 
   /* ---------------- 题库导入导出 ---------------- */
   const bindBank = () => {
+    if (!$('importFile') || !$('fileInput')) return;
     $('importFile').addEventListener('click', () => $('fileInput').click());
 
     $('fileInput').addEventListener('change', async (e) => {
@@ -494,6 +506,122 @@
     });
   };
 
+  /* ---------------- 拉取可用模型列表 ---------------- */
+  const MODEL_CACHE_KEY = 'cx_ai_models_cache';
+
+  /* 模型按「能不能拿来答题」分类：翻译 / 向量 / 重排 / 语音 / 审核类不适用于问答，
+     选错会被服务商直接拒（HTTP 400），所以在列表里标出来并排到最后 */
+  const NON_CHAT_PATTERNS = [
+    { re: /translat/i, tag: '翻译类' },
+    { re: /(^|[-_.])mt([-_.]|$)/i, tag: '翻译类' },
+    { re: /embed|bge|rerank/i, tag: '向量/重排' },
+    { re: /tts|asr|speech|whisper|voice|realtime|real-time/i, tag: '语音类' },
+    { re: /moderation|safety|guard/i, tag: '内容审核' }
+  ];
+
+  const modelTag = (id) => {
+    const name = String(id || '');
+    for (const p of NON_CHAT_PATTERNS) if (p.re.test(name)) return p.tag;
+    return '';
+  };
+
+  const readModelCache = () => new Promise((resolve) => {
+    if (hasChrome()) {
+      try {
+        chrome.storage.local.get([MODEL_CACHE_KEY], (r) => {
+          if (chrome.runtime && chrome.runtime.lastError) return resolve(null);
+          resolve((r && r[MODEL_CACHE_KEY]) || null);
+        });
+      } catch (_) { resolve(null); }
+      return;
+    }
+    try { resolve(JSON.parse(localStorage.getItem(MODEL_CACHE_KEY) || 'null')); } catch (_) { resolve(null); }
+  });
+
+  const writeModelCache = (cache) => new Promise((resolve) => {
+    if (hasChrome()) {
+      try { chrome.storage.local.set({ [MODEL_CACHE_KEY]: cache }, () => resolve()); } catch (_) { resolve(); }
+      return;
+    }
+    try { localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(cache)); } catch (_) {}
+    resolve();
+  });
+
+  const fillModelList = (models, current) => {
+    const sel = $('aiModelList');
+    if (!sel) return;
+    const list = Array.isArray(models) ? models : [];
+    sel.innerHTML = '';
+    const tip = document.createElement('option');
+    tip.value = '';
+    tip.textContent = list.length ? '选择模型（' + list.length + ' 个）' : '点「拉取模型」获取';
+    sel.appendChild(tip);
+
+    /* 能答题的排前面，不能答题的排后面（同类保持原有顺序） */
+    const chat = [];
+    const other = [];
+    list.forEach((m) => {
+      const tag = modelTag(m);
+      (tag ? other : chat).push({ id: m, tag: tag });
+    });
+
+    chat.concat(other).forEach((it) => {
+      const o = document.createElement('option');
+      o.value = it.id;
+      o.textContent = it.tag ? it.id + '（' + it.tag + '，不适合答题）' : it.id;
+      sel.appendChild(o);
+    });
+
+    sel.value = current && list.includes(current) ? current : '';
+  };
+
+  const bindAiModels = () => {
+    if (!$('aiFetchModels')) return;
+    $('aiFetchModels').addEventListener('click', async () => {
+      if (!cfg.ai.enabled) return setAiResult('请先打开「启用」开关', 'err');
+      if (!cfg.ai.apiKey) return setAiResult('请填写 API Key', 'err');
+      if (!(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage)) {
+        return setAiResult('需要以扩展方式加载后才能拉取模型', 'err');
+      }
+
+      setAiResult('正在拉取模型列表…');
+      const perm = await ensureOrigin(cfg.ai.baseUrl);
+      if (!perm.ok) return setAiResult(perm.error, 'err');
+      await scheduleSave(0);
+
+      let res = null;
+      try { res = await chrome.runtime.sendMessage({ type: 'cx_ai_models' }); }
+      catch (e) { return setAiResult('后台无响应：' + e.message, 'err'); }
+      if (!res) return setAiResult('后台无响应（service worker 可能未唤醒）', 'err');
+      if (res.error) return setAiResult('拉取失败：' + res.error, 'err');
+
+      fillModelList(res.models, cfg.ai.model);
+      await writeModelCache({ baseUrl: cfg.ai.baseUrl, models: res.models });
+      setAiResult('拉取成功：' + res.models.length + ' 个模型，可直接下拉选择', 'ok');
+    });
+
+    const sel = $('aiModelList');
+    if (sel) {
+      sel.addEventListener('change', async () => {
+        const v = sel.value;
+        if (!v) return;
+        cfg.ai.model = v;
+        if ($('ai.model')) $('ai.model').value = v;
+        await scheduleSave(0);
+        setAiResult('已选用模型：' + v, 'ok');
+      });
+    }
+
+    /* 上次拉过的列表按 Base URL 缓存，打开设置页就能直接选 */
+    void readModelCache().then((cache) => {
+      if (cache && cache.baseUrl === cfg.ai.baseUrl && Array.isArray(cache.models)) {
+        fillModelList(cache.models, cfg.ai.model);
+      } else {
+        fillModelList([], cfg.ai.model);
+      }
+    });
+  };
+
   /* ---------------- 外部题库接口自检 ---------------- */
   const bindTiku = () => {
     $('tikuTest').addEventListener('click', async () => {
@@ -559,7 +687,8 @@
   const renderTodo = (list) => {
     const box = $('todoList');
     if (!box) return;
-    $('todoCount').textContent = list.length;
+    const cnt = $('todoCount');
+    if (cnt) cnt.textContent = list.length;
     box.innerHTML = '';
 
     if (!list.length) {
@@ -607,6 +736,7 @@
   const refreshTodo = async () => renderTodo(await readTodo());
 
   const bindTodo = () => {
+    if (!$('todoList')) return;
     if ($('todoRetry')) {
       $('todoRetry').addEventListener('click', async () => {
         const res = await sendToTab({ type: 'cx_todo_retry' });
@@ -631,7 +761,8 @@
     if (!box) return;
 
     const list = (CXP.bank && CXP.bank.conflicts) || [];
-    $('conflictCount').textContent = list.length;
+    const cnt = $('conflictCount');
+    if (cnt) cnt.textContent = list.length;
     box.innerHTML = '';
 
     if (!list.length) {
@@ -732,18 +863,21 @@
   });
 
   const refreshBatch = async () => {
-    if (!hasChrome()) return;
+    if (!hasChrome() || !$('batchInfo')) return;
     chrome.storage.local.get(['cx_batch'], (r) => {
+      const info = $('batchInfo');
+      if (!info) return;
       const st = r && r.cx_batch;
       if (st && st.urls && st.urls.length) {
         setBatchInfo('进行中：' + st.i + ' / ' + st.urls.length + ' 页，已入库 ' + (st.added || 0) + ' 题（停止后可随时回列表页重开）');
-      } else if (!/进行中/.test($('batchInfo').textContent)) {
+      } else if (!/进行中/.test(info.textContent)) {
         setBatchInfo('在「作业 / 考试列表」页启动：自动逐页打开回看页，抽取正确答案按课程入库，完成后自动回列表页。');
       }
     });
   };
 
   const bindBatch = () => {
+    if (!$('batchStart')) return;
     $('batchStart').addEventListener('click', async () => {
       setBatchInfo('正在启动…');
       const res = await sendToTab({ type: 'cx_batch_start' });
@@ -758,6 +892,153 @@
 
     refreshBatch();
     setInterval(refreshBatch, 1500);
+  };
+
+  /* ---------------- 运行日志看板 ---------------- */
+  const LOG_KEY = 'cx_logs';
+  const LOG_LEVEL_LABEL = { info: '信息', warn: '警告', error: '错误' };
+  let logLines = [];
+  let logLevel = 'all';
+  let logKeyword = '';
+
+  const fmtLogTime = (t) => {
+    const d = new Date(Number(t) || Date.now());
+    const p = (n) => String(n).padStart(2, '0');
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  };
+
+  const readLogs = () => new Promise((resolve) => {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      try {
+        chrome.runtime.sendMessage({ type: 'cx_log_read' }, (res) => {
+          const err = chrome.runtime && chrome.runtime.lastError;
+          if (err || !res || !res.ok) return resolve([]);
+          resolve(Array.isArray(res.lines) ? res.lines : []);
+        });
+        return;
+      } catch (_) {}
+    }
+    resolve(Array.isArray(window.CXP && window.CXP.logs) ? window.CXP.logs.slice() : []);
+  });
+
+  const renderLogs = (lines) => {
+    logLines = Array.isArray(lines) ? lines : [];
+    const box = $('logList');
+    if (!box) return;
+    const stat = $('logStat');
+    if (stat) {
+      const errs = logLines.filter((l) => l && l.level === 'error').length;
+      const warns = logLines.filter((l) => l && l.level === 'warn').length;
+      stat.textContent = logLines.length + ' 条 · 错误 ' + errs + ' · 警告 ' + warns;
+    }
+    const kw = logKeyword.trim().toLowerCase();
+    const shown = logLines.filter((l) => {
+      if (!l || typeof l !== 'object') return false;
+      if (logLevel !== 'all' && l.level !== logLevel) return false;
+      if (kw && !((l.msg || '') + ' ' + (l.from || '') + ' ' + (l.src || '')).toLowerCase().includes(kw)) return false;
+      return true;
+    }).slice(-200).reverse();
+
+    box.innerHTML = '';
+    if (!shown.length) {
+      const empty = document.createElement('div');
+      empty.className = 'log-empty';
+      empty.textContent = logLines.length ? '没有匹配的日志' : '暂无日志，打开学习通页面后会自动汇总到这里';
+      box.appendChild(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    shown.forEach((l) => {
+      const row = document.createElement('div');
+      row.className = 'log-line';
+
+      const t = document.createElement('span');
+      t.className = 'log-t';
+      t.textContent = fmtLogTime(l.t);
+
+      const lv = document.createElement('span');
+      lv.className = 'log-lv ' + (LOG_LEVEL_LABEL[l.level] ? l.level : 'info');
+      lv.textContent = LOG_LEVEL_LABEL[l.level] || '信息';
+
+      const from = document.createElement('span');
+      from.className = 'log-from';
+      from.textContent = (l.src === 'background' ? '后台/' : '') + (l.from || l.src || '');
+      from.title = (l.src || '') + ' · ' + (l.from || '');
+
+      const msg = document.createElement('span');
+      msg.className = 'log-msg';
+      msg.textContent = String(l.msg || '');
+
+      row.appendChild(t);
+      row.appendChild(lv);
+      row.appendChild(from);
+      row.appendChild(msg);
+      frag.appendChild(row);
+    });
+    box.appendChild(frag);
+  };
+
+  const bindLogs = () => {
+    if (!$('logList')) return;
+    const levels = $('logLevels');
+    if (levels) {
+      levels.addEventListener('click', (e) => {
+        const btn = e.target && e.target.closest && e.target.closest('button[data-level]');
+        if (!btn) return;
+        logLevel = btn.getAttribute('data-level') || 'all';
+        levels.querySelectorAll('button[data-level]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        renderLogs(logLines);
+      });
+    }
+    const search = $('logSearch');
+    if (search) {
+      search.addEventListener('input', () => {
+        logKeyword = search.value || '';
+        renderLogs(logLines);
+      });
+    }
+    if ($('logRefresh')) $('logRefresh').addEventListener('click', () => { void readLogs().then(renderLogs); });
+    if ($('logCopy')) $('logCopy').addEventListener('click', async () => {
+      const text = logLines
+        .map((l) => fmtLogTime(l.t) + ' [' + (l.level || 'info') + '] ' + (l.from || '') + ' ' + (l.msg || ''))
+        .join('\n');
+      const btn = $('logCopy');
+      try {
+        await navigator.clipboard.writeText(text || '暂无日志');
+        btn.textContent = '已复制';
+      } catch (_) {
+        btn.textContent = '复制失败';
+      }
+      setTimeout(() => { btn.textContent = '复制'; }, 1500);
+    });
+    if ($('logExport')) $('logExport').addEventListener('click', () => {
+      download(JSON.stringify(logLines, null, 2), 'cx-logs-' + new Date().toISOString().slice(0, 10) + '.json');
+    });
+    let armed = false;
+    if ($('logClear')) $('logClear').addEventListener('click', async () => {
+      if (!armed) {
+        armed = true;
+        $('logClear').textContent = '再点一次确认清空';
+        setTimeout(() => { armed = false; $('logClear').textContent = '清空'; }, 3500);
+        return;
+      }
+      armed = false;
+      $('logClear').textContent = '清空';
+      let ok = true;
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        try {
+          const res = await chrome.runtime.sendMessage({ type: 'cx_log_clear' });
+          ok = !!(res && res.ok);
+        } catch (_) { ok = false; }
+      } else {
+        try { localStorage.removeItem(LOG_KEY); } catch (_) {}
+      }
+      if (ok) renderLogs([]);
+      else setAiResult('日志清空失败', 'err');
+    });
+    void readLogs().then(renderLogs);
   };
 
   /* ---------------- 其他 ---------------- */
@@ -804,8 +1085,10 @@
     bind();
     bindBank();
     bindAi();
+    bindAiModels();
     bindTiku();
     bindBatch();
+    bindLogs();
     bindMisc();
 
     await CXP.bank.load();
@@ -832,6 +1115,7 @@
           syncInputs();
         }
         if (changes.cx_todo) refreshTodo();
+        if (changes.cx_logs) renderLogs(changes.cx_logs.newValue || []);
         if (CXP.bank.applyStorageChanges(changes)) {
           refreshBank();
         }
@@ -840,6 +1124,6 @@
 
     document.body.classList.toggle('off', !cfg.enabled);
     const manifestVer = (() => { try { return chrome.runtime.getManifest().version; } catch (_) { return ''; } })();
-    $('ver').textContent = 'v' + (CXP.VERSION || manifestVer || '1.5.4');
+    $('ver').textContent = 'v' + (CXP.VERSION || manifestVer || '1.5.5');
   })();
 })();

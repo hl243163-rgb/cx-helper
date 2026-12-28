@@ -4,7 +4,7 @@
   if (CXP.__utilReady) return;
   CXP.__utilReady = true;
 
-  CXP.VERSION = '1.5.4';
+  CXP.VERSION = '1.5.5';
   CXP.logs = [];
   CXP.listeners = [];
   CXP.status = CXP.status || {};
@@ -106,11 +106,30 @@
     } catch (_) {}
   };
 
+  /* 扩展模式下把日志批量送到后台日志中枢（设置页看板），避免每条一次消息 */
+  const LOG_QUEUE_MAX = 20;
+  const LOG_FLUSH_MS = 600;
+  CXP._logQueue = [];
+  let logFlushTimer = null;
+  const flushLogQueue = () => {
+    if (logFlushTimer) { clearTimeout(logFlushTimer); logFlushTimer = null; }
+    const batch = CXP._logQueue.splice(0, LOG_QUEUE_MAX);
+    if (!batch.length) return;
+    void CXP.send({ type: 'cx_log_push', payload: { lines: batch } });
+  };
+  const enqueueLog = (line) => {
+    if (!CXP.hasExt || (CXP.health && CXP.health.stale)) return;
+    CXP._logQueue.push(Object.assign({ src: 'content' }, line));
+    if (CXP._logQueue.length >= LOG_QUEUE_MAX) flushLogQueue();
+    else if (!logFlushTimer) logFlushTimer = setTimeout(flushLogQueue, LOG_FLUSH_MS);
+  };
+
   CXP.log = (msg, level = 'info') => {
     const line = { t: Date.now(), level, msg: String(msg), from: location.pathname.split('/').pop() || 'frame' };
     CXP.logs.push(line);
     if (CXP.logs.length > 400) CXP.logs.shift();
     CXP.listeners.forEach((fn) => { try { fn(line); } catch (_) {} });
+    enqueueLog(line);
     if (!isTop()) CXP.toTop({ type: 'log', line });
     const tag = '[CX Helper]';
     if (level === 'error') console.warn(tag, msg);
@@ -172,7 +191,17 @@
     return [];
   };
 
-  CXP.text = (el) => (el ? String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '');
+  CXP.text = (el) => {
+    const s = el ? String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const map = CXP._fontMap;
+    if (!map || !s) return s;
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      out += map[ch] || ch;
+    }
+    return out;
+  };
 
   CXP.btnText = (el) => {
     if (!el) return '';
@@ -508,18 +537,33 @@
   }[k] || '未知');
 
   /* ---------------- 弹窗确认（作业提交确认框等） ---------------- */
+  /* 兼容 layui / Element UI(.el-message-box) / Ant Design(.ant-modal) /
+     Bootstrap(.modal) / iView(.ivu-modal) 等皮肤；按钮文案允许「确 定」这类空格写法。 */
+  const CONFIRM_MODAL = [
+    '[class*="layer"]', '[class*="pop"]', '[class*="dialog"]', '[class*="mask"]',
+    '[class*="confirm"]', '[class*="modal"]', '[class*="message-box"]', '[class*="msgbox"]',
+    '[role="dialog"]', '[role="alertdialog"]',
+    '[id*="pop"]', '[id*="confirm"]', '[id*="dialog"]', '[id*="modal"]'
+  ].join(',');
+  const CONFIRM_DENY_TEXT = /(取消|返回|再想想|否|关闭|放弃|暂存|保存草稿|暂时保存|继续答题|不提交)/;
+  const CONFIRM_DEFAULT_TEXT = /^(确定|确认|是|继续|好|好的|我知道了|确认提交|确定提交|确认交卷|确定交卷|提交|交卷|立即提交|立即交卷|确认要提交|确定要提交|确认继续|确定继续|ok|yes|confirm)$/i;
+  const CONFIRM_STRONG_TEXT = /^(确定|确认|确认提交|确定提交|确认交卷|确定交卷|提交|交卷|ok|yes|confirm)$/i;
+
   CXP.clickConfirm = async (wordRe) => {
-    const re = wordRe || /^(确定|确认|是|继续|好|我知道了)$/;
-    const MODAL = '[class*="layer"],[class*="pop"],[class*="dialog"],[class*="mask"],[class*="confirm"],[id*="pop"],[id*="confirm"],[id*="dialog"]';
+    const re = wordRe || CONFIRM_DEFAULT_TEXT;
     const cands = CXP.qa('a, button, span, div, input[type=button], input[type=submit]').filter((el) => {
       if (CXP.inPanel(el)) return false;
       if (!CXP.isVisible(el)) return false;
-      if (!re.test(CXP.btnText(el))) return false;
+      const txt = CXP.btnText(el).replace(/\s+/g, '');
+      if (!txt || CONFIRM_DENY_TEXT.test(txt)) return false;
+      if (!re.test(txt)) return false;
       if (el.closest('.questionLi, .Zy_TItle, .answerList, .ans-videoquiz')) return false;
-      return !!el.closest(MODAL);
+      return !!el.closest(CONFIRM_MODAL);
     });
     if (!cands.length) return false;
-    cands[cands.length - 1].click();
+    const strong = cands.filter((el) => CONFIRM_STRONG_TEXT.test(CXP.btnText(el).replace(/\s+/g, '')));
+    const pick = (strong.length ? strong : cands).slice(-1)[0];
+    pick.click();
     await CXP.sleep(500);
     return true;
   };

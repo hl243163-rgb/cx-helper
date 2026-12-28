@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -79,6 +80,8 @@ const sandbox = {
   getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' }),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (t) => clearTimeout(t),
+  requestAnimationFrame: (fn) => setTimeout(() => fn(Date.now()), 16),
+  cancelAnimationFrame: (t) => clearTimeout(t),
   setInterval: () => 0,
   clearInterval: noop,
   innerWidth: 1280,
@@ -696,6 +699,70 @@ check('mooc2 子元素 check_answer 识别为已作答', CXP.quiz.isAnsweredOf(m
   }
 }
 
+/* 5b) 提交确认弹窗：Element UI(.el-message-box) / 「确 定」空格文案 / 排除取消，成功态全文检测 */
+{
+  const prevQA = document.querySelectorAll;
+  const prevBodyText = document.body.innerText;
+  try {
+    let clicked = '';
+    const cancelBtn = Object.assign(makeEl('button'), {
+      innerText: '取消',
+      closest: (s) => String(s).indexOf('message-box') >= 0 ? {} : null,
+      click() { clicked = 'cancel'; }
+    });
+    const confirmBtn = Object.assign(makeEl('button'), {
+      innerText: '确 定',
+      closest: (s) => String(s).indexOf('message-box') >= 0 ? {} : null,
+      click() { clicked = 'confirm'; }
+    });
+    const submitBtn = Object.assign(makeEl('a'), {
+      id: 'submitBtn',
+      innerText: '提交作业',
+      click() { setTimeout(() => { document.body.innerText = '提交成功'; }, 250); }
+    });
+    document.querySelectorAll = (sel) => {
+      if (sel === '#submitBtn') return [submitBtn];
+      if (String(sel).indexOf('a, button') === 0) return [cancelBtn, confirmBtn];
+      return [];
+    };
+    document.body.innerText = '';
+    check('clickConfirm 点中 Element UI「确 定」而非「取消」', await CXP.clickConfirm(), true);
+    check('clickConfirm 实际点击确认按钮', clicked, 'confirm');
+
+    document.body.innerText = '题'.repeat(4000) + '提交成功';
+    check('looksSubmitted 能识别 6000 字之后的提交成功', CXP.quiz.looksSubmitted(), true);
+    document.body.innerText = '题'.repeat(4000) + '提交失败，请重试';
+    check('looksSubmitted 不把提交失败当成功', CXP.quiz.looksSubmitted(), false);
+    check('detectSubmitFailure 提取失败提示', /提交失败/.test(CXP.quiz.detectSubmitFailure()), true);
+
+    document.body.innerText = '';
+    clicked = '';
+    check('Q.submit 异步确认后可判定成功', await CXP.quiz.submit(), true);
+  } finally {
+    document.querySelectorAll = prevQA;
+    document.body.innerText = prevBodyText;
+  }
+}
+
+/* 5c) 学习通顶层原生确认框（#workpopFocus / #popok「提交」）与跨 frame 代点通道 */
+{
+  const prevQA = document.querySelectorAll;
+  try {
+    let clicked = false;
+    const popOk = Object.assign(makeEl('a'), {
+      innerText: '提交',
+      closest: (s) => /\[class\*="pop"\]|\[id\*="pop"\]/.test(String(s)) ? {} : null,
+      click() { clicked = true; }
+    });
+    document.querySelectorAll = (sel) => String(sel).indexOf('a, button') === 0 ? [popOk] : [];
+    check('clickConfirm 点中学习通原生「确认提交？」弹窗的「提交」', await CXP.clickConfirm(), true);
+    check('学习通原生确认按钮被实际点击', clicked, true);
+  } finally {
+    document.querySelectorAll = prevQA;
+  }
+  check('顶层代点通道已注册（boot 注入 _confirmTopModal）', typeof CXP._confirmTopModal, 'function');
+}
+
 /* 6) nav 任务点 .ans-job-finished 识别 + 部分未完成不误判 + delayMs 最小间隔 */
 {
   const prevQA = document.querySelectorAll;
@@ -797,6 +864,8 @@ check('parsePlain 选项行 A:/B: 不干扰后续明确答案行',
 {
   let bg = null;
   let onMessageCb = null;
+  let bgFetchHandler = null;
+  const bgStorage = new Map();
   const bgSandbox = {
     __cxBgTestHook: (api) => { bg = api; },
     importScripts: (rel) => {
@@ -810,18 +879,51 @@ check('parsePlain 选项行 A:/B: 不干扰后续明确答案行',
         onMessage: { addListener: (cb) => { onMessageCb = cb; } },
         getManifest: () => ({ version: manifest.version })
       },
-      storage: { local: { get: async () => ({}), set: async () => {} } },
+      storage: {
+        local: {
+          get: async (keys) => {
+            const out = {};
+            (Array.isArray(keys) ? keys : [keys]).forEach((k) => { if (bgStorage.has(k)) out[k] = bgStorage.get(k); });
+            return out;
+          },
+          set: async (obj, cb) => {
+            Object.keys(obj).forEach((k) => bgStorage.set(k, obj[k]));
+            if (typeof cb === 'function') cb();
+          },
+          remove: async (keys, cb) => {
+            (Array.isArray(keys) ? keys : [keys]).forEach((k) => bgStorage.delete(k));
+            if (typeof cb === 'function') cb();
+          }
+        }
+      },
       permissions: { contains: async () => true },
       tabs: { create: async () => {}, sendMessage: noop }
     },
-    URL, URLSearchParams, JSON, Math, Date, Number, String, Array, Object, RegExp, Error, Promise, Set, setTimeout, clearTimeout
+    URL, URLSearchParams, JSON, Math, Date, Number, String, Array, Object, RegExp, Error, Promise, Set, setTimeout, clearTimeout,
+    AbortController,
+    fetch: async (url, opts) => {
+      if (typeof bgFetchHandler === 'function') return bgFetchHandler(url, opts);
+      return {
+        status: 200,
+        ok: true,
+        text: async () => (String(url || '').indexOf('/chat/completions') >= 0
+          ? JSON.stringify({ choices: [{ message: { content: '{"answers":[{"i":1,"answer":"B"}]}' } }] })
+          : JSON.stringify({ data: [{ id: 'qwen-plus' }, { id: 'qwen3.5-ocr' }] }))
+      };
+    }
   };
   bgSandbox.self = bgSandbox;
   bgSandbox.globalThis = bgSandbox;
   const bgCtx = vm.createContext(bgSandbox);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/background.js'), 'utf8'), bgCtx, { filename: 'src/background.js' });
+  const bgSrc = fs.readFileSync(path.join(ROOT, 'src/background.js'), 'utf8');
+  vm.runInContext(bgSrc, bgCtx, { filename: 'src/background.js' });
 
   check('background 生产环境不暴露全局 self.__cxBgTest', bgSandbox.__cxBgTest, undefined);
+
+  /* 源码级守卫：questions 的声明必须早于它的首次使用（防止 TDZ 崩溃复发） */
+  check('background 源码中 questions 声明先于首次使用（防 TDZ 回归）',
+    bgSrc.indexOf('const questions =') >= 0 &&
+    bgSrc.indexOf('const questions =') < bgSrc.indexOf("bgLog('AI 请求"), true);
 
   check('background resolveAi 自动去除误粘贴的 /chat/completions',
     bg.resolveAi({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1/chat/completions/' }).baseUrl,
@@ -895,6 +997,133 @@ check('parsePlain 选项行 A:/B: 不干扰后续明确答案行',
 
   check('background pickAnswer 支持数组多空答案合并',
     bg.pickAnswer({ data: { answers: ['原子性', '一致性'] } }, 0, false), '原子性|一致性');
+
+  const bgCall = (msg) => new Promise((resolve) => { onMessageCb(msg, { id: 'cx-self-ext-id' }, resolve); });
+  const pushResp = await bgCall({ type: 'cx_log_push', payload: { lines: [
+    { t: 1700000000000, level: 'warn', msg: '请求 Authorization: Bearer sk-abcdefghijklmnop 失败', from: 'quiz.js', src: 'content' },
+    { t: 1700000000001, level: 'error', msg: '提交未成功', from: 'quiz.js', src: 'content' },
+    { t: 1700000000002, level: 'bogus', msg: '', from: 'x.js' }
+  ] } });
+  const readResp = await bgCall({ type: 'cx_log_read' });
+  check('background 日志看板接收并过滤空/非法级别日志', pushResp.ok && readResp.lines.length === 2, true);
+  check('background 日志脱敏 Bearer 与 sk- 密钥',
+    readResp.lines[0].msg.indexOf('sk-abcdefghijklmnop') < 0 && readResp.lines[0].msg.indexOf('Bearer ***') >= 0, true);
+  const clearResp = await bgCall({ type: 'cx_log_clear' });
+  const afterClear = await bgCall({ type: 'cx_log_read' });
+  check('background 日志清空后读回为空',
+    clearResp.ok && afterClear.lines.length === 0 && !bgStorage.has('cx_logs'), true);
+
+  /* 拉取模型列表 */
+  check('background extractModelIds 兼容 OpenAI /models 对象数组并去重排序',
+    bg.extractModelIds({ data: [{ id: 'zz' }, { name: 'aa' }, { id: 'zz' }] }), ['aa', 'zz']);
+  check('background extractModelIds 兼容嵌套 data 与字符串数组',
+    bg.extractModelIds({ data: { data: ['x', 'y'] } }), ['x', 'y']);
+  check('background extractModelIds 过滤非法项并兼容 models 字段',
+    bg.extractModelIds({ models: [null, 42, {}, 'ok', 'ok'] }), ['ok']);
+  check('background extractModelIds 超长列表截断到 300',
+    bg.extractModelIds(Array.from({ length: 320 }, (_, i) => 'm' + i)).length, 300);
+  bgStorage.set('cx_secrets', { aiApiKey: 'sk-selftest' });
+  const modelsResp = await bg.fetchAiModels();
+  check('background fetchAiModels 走 /models 且响应不含密钥',
+    modelsResp.ok === true && modelsResp.models.includes('qwen3.5-ocr') &&
+    !JSON.stringify(modelsResp).includes('sk-selftest'), true);
+
+  /* AI 答题链路端到端：回归「Cannot access 'questions' before initialization」这类 TDZ 崩溃 */
+  bgStorage.set('cx_cfg', {
+    ai: { enabled: true, provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', temperature: 0 }
+  });
+  let aiResp = null;
+  try {
+    aiResp = await bg.handleAi({
+      questions: [{ i: 1, question: '1+1=?', kind: 'choice', options: ['A. 1', 'B. 2'] }]
+    });
+  } catch (e) {
+    aiResp = { error: String((e && e.message) || e) };
+  }
+  check('background handleAi 端到端返回答案而非 TDZ 崩溃',
+    !!(aiResp && !aiResp.error && aiResp.answers && aiResp.answers[0] &&
+      aiResp.answers[0].answer === 'B'), true);
+  check('background handleAi 响应不含 API Key',
+    JSON.stringify(aiResp || {}).indexOf('sk-selftest') < 0, true);
+
+  let aiEmpty = null;
+  try {
+    aiEmpty = await bg.handleAi({});
+  } catch (e) {
+    aiEmpty = { error: String((e && e.message) || e) };
+  }
+  check('background handleAi 空题目返回「没有题目」而非 TDZ',
+    !!(aiEmpty && aiEmpty.error === '没有题目'), true);
+
+  /* 服务商只接受 role=user|assistant（翻译类模型/部分中转）→ 自动去掉 system 角色重试 */
+  const seenBodies = [];
+  bgFetchHandler = async (url, opts) => {
+    let body = null;
+    try { body = JSON.parse(String((opts && opts.body) || '')); } catch (_) {}
+    seenBodies.push(body);
+    if (seenBodies.length === 1) {
+      return {
+        status: 400,
+        ok: false,
+        text: async () => JSON.stringify({ error: { code: 'invalid_parameter_error', message: 'Role must be in [user, assistant].' } })
+      };
+    }
+    return {
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({ choices: [{ message: { content: '{"answers":[{"i":1,"answer":"B"}]}' } }] })
+    };
+  };
+  let aiRoleResp = null;
+  try {
+    aiRoleResp = await bg.handleAi({ questions: [{ i: 1, question: '1+1=?', kind: 'choice', options: ['A. 1', 'B. 2'] }] });
+  } catch (e) {
+    aiRoleResp = { error: String((e && e.message) || e) };
+  }
+  bgFetchHandler = null;
+  check('background 遇「Role must be in」400 自动去掉 system 角色重试并拿到答案',
+    !!(aiRoleResp && !aiRoleResp.error && aiRoleResp.answers && aiRoleResp.answers[0] &&
+      aiRoleResp.answers[0].answer === 'B'), true);
+  check('background 降级重试只用 user 角色且系统提示词并入用户消息',
+    seenBodies.length === 2 &&
+    !!(seenBodies[0].messages || []).some((m) => m.role === 'system') &&
+    !!(seenBodies[1].messages || []).length &&
+    (seenBodies[1].messages || []).every((m) => m.role === 'user') &&
+    String((seenBodies[1].messages || [])[0].content).indexOf('考试答题引擎') >= 0, true);
+
+  /* 服务商不支持 response_format=json_object → 自动去掉 json 模式重试 */
+  const seenBodies2 = [];
+  bgFetchHandler = async (url, opts) => {
+    let body = null;
+    try { body = JSON.parse(String((opts && opts.body) || '')); } catch (_) {}
+    seenBodies2.push(body);
+    if (seenBodies2.length === 1) {
+      return {
+        status: 400,
+        ok: false,
+        text: async () => JSON.stringify({ error: { message: "response_format json_object is not supported" } })
+      };
+    }
+    return {
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({ choices: [{ message: { content: '{"answers":[{"i":1,"answer":"B"}]}' } }] })
+    };
+  };
+  let aiJsonResp = null;
+  try {
+    aiJsonResp = await bg.handleAi({ questions: [{ i: 1, question: '1+1=?', kind: 'choice', options: ['A. 1', 'B. 2'] }] });
+  } catch (e) {
+    aiJsonResp = { error: String((e && e.message) || e) };
+  }
+  bgFetchHandler = null;
+  check('background 遇 json_object 不支持 400 自动去掉 json 模式重试并拿到答案',
+    !!(aiJsonResp && !aiJsonResp.error && aiJsonResp.answers && aiJsonResp.answers[0] &&
+      aiJsonResp.answers[0].answer === 'B'), true);
+  check('background 降级重试的首请求带 response_format、次请求不带',
+    seenBodies2.length === 2 &&
+    !!(seenBodies2[0].response_format) &&
+    !seenBodies2[1].response_format, true);
 }
 
 /* 12) v1.5.4 防御性安全与稳定性回归：存储隔离 / URL 校验 / 状态白名单 / 题库落盘去 _k / 稳定冲突键 */
@@ -990,6 +1219,128 @@ check('parsePlain 选项行 A:/B: 不干扰后续明确答案行',
   await CXP.bank.resolveConflict(targetKey, true);
   check('resolveConflict 按稳定规范化键裁决不受数组位移影响',
     (CXP.bank.find('冲突键测试二') || {}).answer, 'D');
+}
+
+/* 字体反爬还原：参考表完整性 + CXP.text 同步替换 */
+{
+  const tbl = sandbox.CXP_FONT_TABLE;
+  check('字体参考表含 GB2312 全部 6763 汉字', tbl && tbl.chars.length, 6763);
+  check('字体参考表位图解压后长度 = 汉字数 × 32',
+    zlib.inflateSync(Buffer.from(tbl.b64, 'base64')).length, tbl.chars.length * 32);
+  check('CXP.fontDecode 解码入口已注册', typeof CXP.fontDecode, 'function');
+  const prev = CXP._fontMap;
+  try {
+    CXP._fontMap = { '墌': '会', '墎': '经', '墒': '济', '墐': '第', '墏': '二', '墍': '标' };
+    check('CXP.text 还原学习通混淆题干',
+      CXP.text({ innerText: '企业社墌责任的"社墌墎墒观"，利润最大化是公司的墐墏位目墍' }),
+      '企业社会责任的"社会经济观"，利润最大化是公司的第二位目标');
+    check('CXP.text 不误伤正常中文', CXP.text({ innerText: '正常题干与选项 A' }), '正常题干与选项 A');
+  } finally {
+    CXP._fontMap = prev;
+  }
+}
+
+/* 13) 日志看板：内容脚本批量上报 + 设置页 DOM 与消息协议 */
+{
+  const msgs = [];
+  const prevHasExt = CXP.hasExt;
+  const prevChrome = sandbox.chrome;
+  const prevHealth = CXP.health;
+  const prevSend = CXP.send;
+  try {
+    CXP.hasExt = true;
+    CXP.health = { stale: false, reason: '' };
+    sandbox.chrome = { runtime: { lastError: null, sendMessage: (m, cb) => { msgs.push(m); if (cb) cb({ ok: true }); } } };
+    CXP.send = (m) => { msgs.push(m); return Promise.resolve({ ok: true }); };
+    CXP.log('看板上报测试', 'warn');
+    await new Promise((r) => setTimeout(r, 650));
+    check('CXP.log 扩展模式批量上报 cx_log_push',
+      msgs.length === 1 && msgs[0].type === 'cx_log_push' &&
+      msgs[0].payload.lines.some((l) => l.msg === '看板上报测试' && l.level === 'warn' && l.src === 'content'), true);
+  } finally {
+    CXP.hasExt = prevHasExt;
+    CXP.health = prevHealth;
+    sandbox.chrome = prevChrome;
+    CXP.send = prevSend;
+    CXP._logQueue = [];
+  }
+
+  const popupHtml = fs.readFileSync(path.join(ROOT, 'src/popup/popup.html'), 'utf8');
+  const popupJs = fs.readFileSync(path.join(ROOT, 'src/popup/popup.js'), 'utf8');
+  check('设置页含日志看板区块与控件',
+    ['id="logBoard"', 'id="logList"', 'id="logStat"', 'id="logSearch"', 'id="logLevels"', 'id="logClear"']
+      .every((k) => popupHtml.includes(k)), true);
+  check('设置页接入日志读取/清空/实时刷新协议',
+    ['cx_log_read', 'cx_log_clear', 'changes.cx_logs'].every((k) => popupJs.includes(k)), true);
+  check('AI 区块含拉取模型控件与缓存协议',
+    ['id="aiFetchModels"', 'id="aiModelList"'].every((k) => popupHtml.includes(k)) &&
+    ['cx_ai_models', 'cx_ai_models_cache', 'fillModelList'].every((k) => popupJs.includes(k)), true);
+
+  check('模型下拉标注不可用于答题的模型（翻译/向量/语音/审核）',
+    ['modelTag', '不适合答题', 'translat', 'embed', 'speech'].every((k) => popupJs.includes(k)), true);
+}
+
+/* ---------------- 悬浮面板尺寸 ---------------- */
+{
+  const panelJs = fs.readFileSync(path.join(ROOT, 'src/content/ui/panel.js'), 'utf8');
+  const panelCss = fs.readFileSync(path.join(ROOT, 'src/content/ui/panel.css'), 'utf8');
+
+  check('默认配置含面板尺寸字段（0 = 用样式表默认）',
+    sandbox.CX_DEFAULTS.panel.width === 0 && sandbox.CX_DEFAULTS.panel.height === 0, true);
+
+  check('panel.clampSize 夹紧到最小尺寸',
+    CXP.panel.clampSize(100, 100), { w: 240, h: 160 });
+
+  check('panel.clampSize 夹紧到视口内上限',
+    CXP.panel.clampSize(5000, 5000), { w: 760, h: 788 });
+
+  check('面板提供八向手柄 + 尺寸持久化 + 双击还原',
+    ['cxp-rs-', 'RESIZE_DIRS', 'persistSize', 'resetSize', 'dblclick', 'cxp-sized']
+      .every((k) => panelJs.includes(k)) &&
+    CXP.panel.RESIZE_DIRS.length === 8, true);
+
+  check('面板样式含手柄与定高自适应布局',
+    ['.cxp-rs-se', '.cxp-rs-nw', '.cxp-sized', 'nwse-resize', 'ns-resize', 'ew-resize']
+      .every((k) => panelCss.includes(k)), true);
+
+  check('面板拖动走 rAF 节流并在交互期降级渲染',
+    ['requestAnimationFrame', 'schedulePointer', 'cxp-dragging', 'applyPointer']
+      .every((k) => panelJs.includes(k)) &&
+    panelCss.includes('.cxp-dragging') &&
+    panelCss.includes('backdrop-filter: none'), true);
+}
+
+/* ---------------- 悬浮窗暂停键 ---------------- */
+{
+  const panelJs = fs.readFileSync(path.join(ROOT, 'src/content/ui/panel.js'), 'utf8');
+  const panelCss = fs.readFileSync(path.join(ROOT, 'src/content/ui/panel.css'), 'utf8');
+  const bootJs = fs.readFileSync(path.join(ROOT, 'src/content/boot.js'), 'utf8');
+  const bgJs = fs.readFileSync(path.join(ROOT, 'src/background.js'), 'utf8');
+  const videoJs = fs.readFileSync(path.join(ROOT, 'src/content/modules/video.js'), 'utf8');
+
+  check('默认配置含暂停开关（默认不暂停）',
+    sandbox.CX_DEFAULTS.paused === false, true);
+
+  check('暂停键在面板头栏且可切换',
+    panelJs.includes('class="cxp-pause"') &&
+    panelJs.includes('togglePause') &&
+    panelJs.includes("cmd: next ? 'pause' : 'resume'"), true);
+
+  check('暂停态样式存在（警示色 + 按钮高亮）',
+    panelCss.includes('.cxp-pause.on') && panelCss.includes('#cxp-panel.cxp-paused'), true);
+
+  check('自动化循环在暂停时全部停摆',
+    /cfg\.paused\)\s*return false/.test(bootJs) && videoJs.includes('if (CXP.cfg.paused) return;'), true);
+
+  check('暂停/恢复命令在内容脚本与后台白名单里对齐',
+    bootJs.includes("'pause', 'resume'") && bgJs.includes("'pause', 'resume'"), true);
+
+  check('视频支持暂停与恢复（记住是谁暂停的）',
+    videoJs.includes('V.pauseAll') && videoJs.includes('V.resumeAll') && videoJs.includes('pausedByUs'), true);
+
+  check('面板已移除「抓答案」与「批量采集」按钮',
+    !panelJs.includes('cxp-collect') && !panelJs.includes('cxp-batch') &&
+    !panelJs.includes('updateBatchLabel'), true);
 }
 
 /* ---------------- 汇总 ---------------- */

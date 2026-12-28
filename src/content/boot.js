@@ -7,6 +7,27 @@
   await CXP.loadCfg();
   await CXP.bank.load();
 
+  /* 学习通答题页会在 head 内联加密字体（#cxSecretStyle）混淆题干；
+     先解码一次，并监听后续注入，保证题干在入库/送 AI 前已是明文。 */
+  if (CXP.fontDecode) {
+    try { await CXP.fontDecode(); } catch (_) {}
+    try {
+      let fontTimer = null;
+      const mo = new MutationObserver(() => {
+        if (fontTimer) return;
+        fontTimer = setTimeout(() => {
+          fontTimer = null;
+          if (CXP.fontDecodeKey && CXP.fontDecodeKey() !== CXP._fontKeyDone) {
+            CXP._fontKeyDone = CXP.fontDecodeKey();
+            Promise.resolve(CXP.fontDecode()).catch(() => {});
+          }
+        }, 120);
+      });
+      mo.observe(document.head || document.documentElement, { childList: true, subtree: true });
+      CXP._fontKeyDone = CXP.fontDecodeKey();
+    } catch (_) {}
+  }
+
   /* 按存储事件同步变动，连续更新也会按顺序应用。 */
   try {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
@@ -62,6 +83,8 @@
       stopAllTimers();
       return false;
     }
+    /* 暂停键：停掉全部自动化循环（视频/文档/答题/切章），手动按钮不受影响 */
+    if (CXP.cfg && CXP.cfg.paused) return false;
     return !!(CXP.cfg && CXP.cfg.enabled);
   };
 
@@ -110,7 +133,11 @@
     } catch (_) {}
   }, 3000));
 
-  const ALLOWED_CMDS = new Set(['next', 'scroll', 'mark', 'unmark', 'solve', 'submit', 'collect', 'scan']);
+  const ALLOWED_CMDS = new Set(['next', 'scroll', 'mark', 'unmark', 'solve', 'submit', 'collect', 'scan', 'pause', 'resume']);
+  const setPaused = (on) => {
+    if (!CXP.cfg) return;
+    CXP.cfg.paused = !!on;
+  };
   const runAsync = (fn, label) => {
     try {
       const p = fn();
@@ -132,17 +159,41 @@
     else if (d.cmd === 'submit' && CXP.quiz) runAsync(() => CXP.quiz.submitNow(), '提交');
     else if (d.cmd === 'collect' && CXP.collector) runAsync(() => CXP.collector.run({ fromBroadcast: true }), '采集');
     else if (d.cmd === 'scan' && CXP.reader) runAsync(() => CXP.reader.scan(), '扫描');
+    else if (d.cmd === 'pause') {
+      setPaused(true);
+      if (CXP.video && CXP.video.pauseAll) runAsync(() => CXP.video.pauseAll(), '暂停');
+    } else if (d.cmd === 'resume') {
+      setPaused(false);
+      if (CXP.video && CXP.video.resumeAll) runAsync(() => CXP.video.resumeAll(), '恢复');
+    }
   };
   CXP._dispatchCmd = dispatchCmd;
+
+  /* 顶层页面代点确认弹窗：学习通的「确认提交？」等弹窗挂在顶层，
+     而提交按钮位于作业 iframe，iframe 的 clickConfirm 扫不到顶层文档。 */
+  const confirmTopModal = async () => {
+    for (let i = 0; i < 6; i++) {
+      await CXP.sleep(400);
+      if (await CXP.clickConfirm()) break;
+    }
+  };
+  CXP._confirmTopModal = confirmTopModal;
 
   /* 仅在非扩展模式（Tampermonkey userscript）下启用严格校验的 postMessage 通道；
      扩展模式全部走隔离世界 chrome.runtime 消息，彻底阻断宿主页面伪造指令。 */
   if (!CXP.hasExt) {
     window.addEventListener('message', (e) => {
       const d = e.data;
-      if (!d || d.__cxp !== 1 || d.type !== 'cmd' || !ALLOWED_CMDS.has(d.cmd)) return;
+      if (!d || d.__cxp !== 1) return;
       if (!e.source || e.source === window) return;
       if (!CXP.isTrustedOrigin(e.origin)) return;
+      if (d.type === 'confirm') {
+        if (window.top !== window) return;
+        if (!CXP.isDescendantWindow(window, e.source)) return;
+        runAsync(() => confirmTopModal(), '确认弹窗');
+        return;
+      }
+      if (d.type !== 'cmd' || !ALLOWED_CMDS.has(d.cmd)) return;
       if (window.top === window) {
         if (d.cmd !== 'next') return;
         if (!CXP.isDescendantWindow(window, e.source)) return;
@@ -174,6 +225,7 @@
             if (p.type === 'log' && CXP.panel && CXP.panel.push) CXP.panel.push(p.line);
             else if (p.type === 'status') CXP.toTop(p);
             else if (p.type === 'cmd' && p.cmd === 'next') dispatchCmd(p);
+            else if (p.type === 'confirm') runAsync(() => confirmTopModal(), '确认弹窗');
           }
           respond({ ok: true });
           return;

@@ -4,7 +4,7 @@
 > 零依赖、无第三方 CDN、无远程脚本、无遥测，全部逻辑手写。
 
 [![Manifest V3](https://img.shields.io/badge/manifest-v3-4f9dff)](https://developer.chrome.com/docs/extensions/mv3/)
-[![Version](https://img.shields.io/badge/version-1.5.4-46d17f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.5-46d17f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Selftest](https://img.shields.io/badge/selftest-183%2F183-46d17f)](tools/selftest.mjs)
 [![Deps](https://img.shields.io/badge/dependencies-0-lightgrey)](package.json)
@@ -215,7 +215,7 @@ chrome --pack-extension="<abs path>/cx-helper"
 
 ```
 cx-helper/
-├── manifest.json                  MV3 清单（v1.5.4）
+├── manifest.json                  MV3 清单（v1.5.5）
 ├── icons/
 ├── data/
 │   ├── bank.seed.json             种子题库（100 条）
@@ -493,7 +493,7 @@ node tools/browser-status.mjs --json   # 机器可读
 
 ```
 浏览器 : Microsoft Edge / Default
-名称   : CX Helper · 学习通网课助手（xeit 出品）  v1.5.4
+名称   : CX Helper · 学习通网课助手（xeit 出品）  v1.5.5
 状态   : ✓ 已启用
 ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 后台   : service worker 已启动过
@@ -517,6 +517,7 @@ ID     : clmnmdkhjdacieefnmcfdjhbgpaneaeo  （与本仓库路径一致）
 
 完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+- `1.5.5` 提交确认链路修复（跨 frame 顶层确认框代理 + 确认弹窗容器白名单）、学习通内联字体反爬明文还原、设置页运行日志看板（实时汇总页面与后台日志、级别筛选、搜索、脱敏、导出）、AI 兜底「拉取模型」下拉（自动标记翻译/向量/语音等不可答题模型）、悬浮窗八向缩放与拖拽性能优化、悬浮窗一键暂停键；修复 `Cannot access 'questions' before initialization` TDZ 崩溃与服务商 400（`role must be in [user, assistant]`）自动降级重试；自检 231 条断言。
 - `1.5.4` 防御性安全加固、权限收窄、稳定性与构建工具链修复（移除 `browser-status.mjs --json` 原始存储转储、禁止扩展失败降级宿主 `localStorage`、密钥独立存储 `cx_secrets`、油猴 `GM_getValue/GM_setValue` 沙箱、隔离世界跨帧通信与白名单、收窄权限与防点击劫持、发布脚本与 CI 同步校验；自检 183 条断言）。
 - `1.5.3` 深度排障修复：mooc2 选中态、顶层面板状态同步、防误提交、AI/题库健壮性与跨 iframe 采集。
 - `1.4.0` 公开发行版：全线 xeit 品牌化（面板 / 设置页 / userscript 头 / 包名与作者）、新增 `tools/browser-status.mjs` 安装状态监控（路径→ID 反算、权限与 service worker 检查、storage 配置还原）、MIT License、GitHub Actions CI、CHANGELOG。

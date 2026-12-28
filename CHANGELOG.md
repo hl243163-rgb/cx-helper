@@ -2,6 +2,42 @@
 
 本项目遵循语义化版本（`主.次.修订`）。所有时间均为本地发布日。
 
+## 1.5.5 · 提交通道修复、字体反爬还原、日志看板、悬浮窗交互升级与 AI 兼容加固
+
+**提交确认链路（学习通「提交未成功」根因）**
+
+- **确认弹窗兼容（`util.js` / `quiz.js`）**：`CXP.clickConfirm()` 新增弹窗容器白名单（`modal` / `message-box` / `role=dialog` 等）与按钮文案归一化；确认文案去空格并排除否定词（`取消` / `否` / `不`），避免把「取消」误判为「确定」。
+- **跨 frame 顶层确认代理（`boot.js` / `background.js`）**：题目常在 iframe 内，而确认弹窗渲染在顶层页面。新增 `cx_frame_to_top` 的 `confirm` 消息类型（与 `status` / `log` / `cmd` 并列放行），由顶层 `frameId: 0` 代点确认框；油猴模式走严格校验的 `postMessage` 通道。提交改为轮询确认，成功态扫描全文确认并扩充文案。
+- `ALLOWED_STATUS_KEYS` 与 `ALLOWED_CMDS` 在内容脚本与后台**双侧对齐**，避免命令被静默丢弃。
+
+**学习通内联字体反爬还原（新增）**
+
+- **字体还原（`src/content/core/font-decode.js` / `src/content/core/font-table.js`）**：学习通作答页通过内联 `<style id="cxSecretStyle">` 注入 base64 TTF（Source Han Sans CN Normal 子集），以动态 cmap 与随机码位映射文字，导致题面显示为乱码。新增离线 GB2312 字形参考表（6763 汉字）与解码器：解析 TTF 的 `cmap` / `loca` / `glyf`，用浏览器原生 `FontFace` 渲染载体字，归一化位图后以汉明距离匹配还原明文（阈值 48，形近字容错）；缓存字体指纹避免重复解码，并用 `MutationObserver` 监听后续注入。
+- `CXP.text()` 接入解码映射，全站文本读取自动走还原结果；`manifest.json` 登记两个新脚本。
+
+**设置页精简与运行日志看板**
+
+- **设置页精简（`popup.html` / `popup.js`）**：移除课程题库、采集待办、题库冲突、批量采集、题库管理五个区块，保留视频、章节与测验、考试页、AI 兜底答题、外部题库接口与调试入口；相关函数补空值保护，避免删除控件后的空引用。
+- **运行日志看板（`background.js` / `util.js` / `popup.*`）**：内容脚本日志按 600ms 批量上报，后台写入 `cx_logs`（400 条环形缓冲），`storage.onChanged` 驱动设置页实时刷新。看板提供总数 / 错误 / 警告统计、级别筛选、关键词搜索、刷新、复制、导出 JSON 与二次确认清空；**写盘前自动脱敏** `Bearer` / `sk-` / `api_key`，日志行经 HTML 转义后渲染防止注入。
+
+**AI 兜底答题增强与兼容加固**
+
+- **拉取模型（`background.js` / `popup.*`）**：从服务商 `{Base URL}/models` 拉取可用模型并下拉选择，支持 `{data:[{id}]}` / 嵌套 `data` / `models` 字段 / 字符串数组等多种返回体，去重排序上限 300，只回传模型 id；列表按 Base URL 缓存至 `cx_ai_models_cache`，重开设置页自动恢复并高亮当前模型。
+- **模型辨识标记（`popup.js`）**：翻译类、向量 / 重排、语音类、内容审核四类模型自动加「（xxx，不适合答题）」后缀并排至末尾，匹配规则补齐 `-mt-` 等缩写形式；`option.value` 仍为原始模型 id，不影响写入配置。
+- **修复 TDZ 崩溃（`background.js`）**：日志语句曾被置于 `const questions` 声明之前，触发 `ReferenceError: Cannot access 'questions' before initialization`，导致 **AI 兜底答题整条链路 100% 失效**。已移至声明与校验之后，并在原处留注释警示该陷阱。
+- **服务商 400 自动降级（`background.js`）**：部分服务商 / 模型只接受 `role: user|assistant`，收到 `role must be in [...]` 时自动去掉 `system` 角色（系统提示词并入用户消息，不丢弃约束）并重试；命中 `response_format` / `json_object` 时去掉 JSON 模式重试；两者皆中则一次全去。降级链逐级记录日志，重试预算与总超时受限。
+
+**悬浮窗交互升级**
+
+- **八向缩放（`defaults.js` / `panel.js` / `panel.css`）**：四条边与四个角均可拖拽改大小，右下角带可视化抓手；尺寸写入配置跨页面保留，双击手柄恢复默认；最小 240×160 且不越出视口，收起时高度自动塌回标题栏，面板变高后日志区随之长高。
+- **拖拽性能优化（`panel.js` / `panel.css`）**：`mousemove` 经 `requestAnimationFrame` 节流；位移改用 `translate3d()` 纯合成层移动，松手才落回 `left/top`；按下即进入降级渲染（关闭 `backdrop-filter`、轻阴影、禁用过渡与文字选中）；拖动期间静默状态刷新与日志插行，期间日志攒存不丢，松手补写。实测拖动主线程 81.2ms → 64.8ms、布局 2.8ms → 0.1ms，缩放 140.7ms → 70.3ms、样式重算 18.4ms → 2.1ms。
+- **一键暂停（`defaults.js` / `boot.js` / `background.js` / `video.js` / `panel.*`）**：头栏新增 `⏸ / ▶` 按钮，卡住即停掉视频自动播放 / 静音恢复、章节测验自动作答、自动提交、自动下一节与文档自动翻页；手动按钮仍可用。暂停状态写入配置并跨页面记忆；视频仅恢复「由扩展暂停」的那一个，不误伤手动暂停。
+- **移除「抓答案」与「批量采集」按钮**（`panel.js`），及配套的 3 秒轮询定时器。
+
+**测试**
+
+- 自检断言由 183 条扩至 **231 条**（新增字体解码、跨 frame 确认、日志看板脱敏与筛选、面板缩放、拖拽节流、暂停停摆、命令白名单对齐、TDZ 回归、400 降级等用例）；`tools/validate.mjs` 0 error / 0 warn；`dist/cx-helper.user.js` 与源码保持严格同步（CI 以 `git diff --exit-code dist/` 校验）。
+
 ## 1.5.4 · 防御性安全加固、权限收窄、稳定性与构建工具链修复
 
 **防御性安全与隐私保护**

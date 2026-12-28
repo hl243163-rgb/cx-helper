@@ -602,14 +602,25 @@
     return byText[0] || null;
   };
 
-  const SUBMITTED_TEXT = /(提交成功|已提交|作业已交|已交卷|答卷已提交|本次作业已完成|答题已完成|查看结果)/;
+  const SUBMITTED_TEXT = /(提交成功|交卷成功|提交完成|已成功提交|已提交|作业已交|已交卷|答卷已提交|试卷已提交|本次作业已完成|答题已完成|查看结果)/;
+  const SUBMIT_NOT_OK_TEXT = /(?:未|尚未)提交成功|提交未成功|提交失败，请重试/;
+  const SUBMIT_FAIL_TEXT = /(?:提交|交卷)\s*(?:失败|异常|出错)|有未作答(?:的)?题|存在未作答|请完成所有题目|必填项未填|请回答所有题目|网络异常|服务器异常/;
+
+  const detectSubmitFailure = () => {
+    const body = document.body;
+    if (!body) return '';
+    const text = CXP.text(body);
+    const m = text.match(SUBMIT_FAIL_TEXT);
+    return m && m.index != null ? text.slice(Math.max(0, m.index - 16), m.index + 60).trim() : '';
+  };
 
   const looksSubmitted = () => {
     const body = document.body;
     if (!body) return false;
-    const text = CXP.text(body).slice(0, 6000);
-    if (SUBMITTED_TEXT.test(text)) return true;
-    return false;
+    // 题目多的页面正文可能远超 6000 字，成功提示常在底部，不能截断
+    const text = CXP.text(body);
+    if (!text) return false;
+    return SUBMITTED_TEXT.test(text) && !SUBMIT_NOT_OK_TEXT.test(text);
   };
 
   Q.submit = async () => {
@@ -626,29 +637,40 @@
 
     try { btn.scrollIntoView({ block: 'center' }); } catch (_) {}
     btn.click();
-    await CXP.sleep(1000);
-    await CXP.clickConfirm();
-    await CXP.sleep(1200);
+    /* 学习通的「确认提交？」弹窗挂在顶层文档，iframe 内扫不到，请顶层代点。 */
+    CXP.toTop({ type: 'confirm' });
+
+    /* 确认弹窗可能异步渲染，部分皮肤需要连续确认两次（如「确认提交」→「确认交卷」）；
+       轮询等待并逐轮确认，避免固定 sleep 错过弹窗。 */
+    let confirmed = 0;
+    for (let i = 0; i < 8; i++) {
+      await CXP.sleep(450);
+      if (looksSubmitted()) {
+        CXP.log(confirmed ? '已确认提交弹窗，页面显示提交成功' : '已点击提交，页面显示提交成功');
+        return true;
+      }
+      if (i === 2) CXP.toTop({ type: 'confirm' });
+      if (await CXP.clickConfirm()) confirmed++;
+    }
 
     if (looksSubmitted()) {
-      CXP.log('已点击提交，页面显示提交成功');
+      CXP.log('确认后提交成功');
       return true;
     }
 
-    // 有些皮肤第一次点击只弹出确认框，确认按钮文案不在默认正则里
-    await CXP.clickConfirm(/^(确定|确认|是|好的|提交|交卷)$/);
-    await CXP.sleep(900);
-
-    if (looksSubmitted()) {
-      CXP.log('二次确认后提交成功');
-      return true;
-    }
-
-    CXP.log('点击提交后没检测到成功标记：可能还有必填项、或有未处理的确认弹窗', 'warn');
+    const fail = detectSubmitFailure();
+    CXP.log(fail
+      ? '提交被拒绝：' + fail + '（请核对未答/必填项后手动提交）'
+      : '点击提交后没检测到成功标记：可能还有必填项、或有未处理的确认弹窗', 'warn');
     return false;
   };
 
   Q.submitNow = async () => {
+    if (looksSubmitted()) {
+      CXP.log('页面已显示提交成功的状态，无需重复提交');
+      Q.submitted = true;
+      return true;
+    }
     if (!findQuestions().length && !Q.total) return false;
     CXP.log('手动触发提交…');
     Q.submitAttempts = 0;
@@ -930,4 +952,6 @@
   Q.blanksOf = (li) => blankInputs(resolveRoot(li));
   Q.fillBlanksOf = fillBlanks;
   Q.findSubmitButton = findSubmitButton;
+  Q.looksSubmitted = looksSubmitted;
+  Q.detectSubmitFailure = detectSubmitFailure;
 })();

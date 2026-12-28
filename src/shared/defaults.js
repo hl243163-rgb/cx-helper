@@ -3,6 +3,10 @@
   const DEFAULT_CFG = {
     enabled: true,
 
+    /* 暂停开关：true = 停掉一切自动化（视频播放/答题/提交/切章），手动按钮仍可用；
+       状态写入配置，刷新页面与下次打开都保持暂停 */
+    paused: false,
+
     video: {
       autoPlay: true,        // 自动播放 / 暂停续播
       muted: true,           // 自动静音
@@ -76,7 +80,8 @@
     },
 
     fuzzyThreshold: 0.82,   // 题库模糊匹配阈值
-    panel: { visible: true }
+    /* 悬浮面板：width / height 为 0 表示用样式表默认尺寸（自动高度） */
+    panel: { visible: true, width: 0, height: 0 }
   };
 
   /* OpenAI 兼容服务预设：选了就自动带出 baseUrl + model */

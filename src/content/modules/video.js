@@ -54,6 +54,7 @@
     skipKey: '',
     auxLogged: false,
     busy: false,
+    pausedByUs: false,
     lastEndAt: 0,
     lastReport: 0,
     solved: 0,
@@ -499,6 +500,7 @@
   /* ---------------- 主循环 ---------------- */
   V.tick = async () => {
     if (!CXP.cfg || !CXP.cfg.enabled) return;
+    if (CXP.cfg.paused) return;
 
     // 课件投屏 / 屏幕共享窗口里的 <video> 不是任务点：不接管，也不触发切章
     if (isAuxFrame()) {
@@ -547,6 +549,40 @@
     } finally {
       V.busy = false;
     }
+  };
+
+  /* ---------------- 暂停 / 恢复（悬浮窗暂停键广播到所有 frame） ---------------- */
+  const currentVideo = () => {
+    if (V.el) return V.el;
+    try {
+      const found = findVideo();
+      return found ? found.el : null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  V.pauseAll = () => {
+    const v = currentVideo();
+    if (!v) return false;
+    if (!v.paused && !v.ended) {
+      V.pausedByUs = true;
+      try { v.pause(); } catch (_) {}
+    }
+    return true;
+  };
+
+  V.resumeAll = () => {
+    const v = currentVideo();
+    if (!v) return false;
+    if (V.pausedByUs && v.paused && !v.ended) {
+      V.pausedByUs = false;
+      try {
+        const p = v.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {}
+    }
+    return true;
   };
 
   /* 供自检与排障使用 */

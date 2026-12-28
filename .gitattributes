@@ -1,0 +1,12 @@
+# 默认按文本处理，并在检出时统一为 LF，避免 Windows / Linux 行尾差异
+* text=auto eol=lf
+
+# 生成产物固定 LF，保证 CI 上 `git diff --exit-code dist/` 恒定通过
+dist/*.js text eol=lf
+
+# 二进制资源不做行尾转换
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff binary
+*.woff2 binary

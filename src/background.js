@@ -3,9 +3,9 @@ importScripts('shared/defaults.js');
 
 const PRESETS = self.CX_PROVIDERS || {};
 const DEFAULT_CFG = self.CX_DEFAULTS;
-const FALLBACK_VERSION = '1.5.4';
+const FALLBACK_VERSION = '1.5.5';
 const ALLOWED_STATUS_KEYS = new Set(['video', 'exam', 'batch']);
-const ALLOWED_CMDS = new Set(['next', 'scroll', 'mark', 'unmark', 'solve', 'submit', 'collect', 'scan']);
+const ALLOWED_CMDS = new Set(['next', 'scroll', 'mark', 'unmark', 'solve', 'submit', 'collect', 'scan', 'pause', 'resume']);
 const MAX_QUESTIONS = 10;
 const MAX_QUESTION_LEN = 1200;
 const MAX_KIND_LEN = 40;
@@ -101,6 +101,76 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 void migrateLegacySecrets();
 
+/* ---------------- 日志看板中枢 ----------------
+   汇总内容脚本与后台请求的日志，落盘 cx_logs 供设置页实时展示；
+   所有文本先脱敏再存储，绝不把 API Key / Bearer 凭证写进日志。 */
+const LOG_KEY = 'cx_logs';
+const LOG_MAX = 400;
+const LOG_FLUSH_MS = 350;
+const LOG_LEVELS = new Set(['info', 'warn', 'error']);
+
+const redactSecrets = (s) => String(s == null ? '' : s)
+  .replace(/(Bearer\s+)[A-Za-z0-9._-]{8,}/gi, '$1***')
+  .replace(/sk-[A-Za-z0-9._-]{6,}/gi, 'sk-***')
+  .replace(/("?api[_-]?key"?\s*[:=]\s*["']?)[^"'\s,}]+/gi, '$1***');
+
+let logLines = [];
+let logFlushTimer = null;
+const logReady = (async () => {
+  try {
+    const r = await chrome.storage.local.get([LOG_KEY]);
+    logLines = Array.isArray(r && r[LOG_KEY]) ? r[LOG_KEY].slice(-LOG_MAX) : [];
+  } catch (_) {
+    logLines = [];
+  }
+})();
+
+const flushLogs = () => new Promise((resolve) => {
+  try {
+    chrome.storage.local.set({ [LOG_KEY]: logLines }, () => {
+      void chrome.runtime.lastError;
+      resolve();
+    });
+  } catch (_) {
+    resolve();
+  }
+});
+
+const scheduleLogFlush = () => {
+  if (logFlushTimer) clearTimeout(logFlushTimer);
+  logFlushTimer = setTimeout(() => {
+    logFlushTimer = null;
+    void flushLogs();
+  }, LOG_FLUSH_MS);
+};
+
+const appendLogs = async (input, defaultSrc) => {
+  await logReady;
+  const arr = Array.isArray(input) ? input : [input];
+  let added = false;
+  for (let i = 0; i < arr.length && i < 60; i++) {
+    const line = arr[i];
+    if (!line || typeof line !== 'object') continue;
+    const msg = redactSecrets(String(line.msg == null ? '' : line.msg).slice(0, 600));
+    if (!msg) continue;
+    logLines.push({
+      t: Number(line.t) || Date.now(),
+      level: LOG_LEVELS.has(line.level) ? line.level : 'info',
+      msg: msg,
+      from: String(line.from == null ? '' : line.from).slice(0, 120),
+      src: String(line.src || defaultSrc || 'content').slice(0, 20)
+    });
+    added = true;
+  }
+  if (!added) return;
+  if (logLines.length > LOG_MAX) logLines.splice(0, logLines.length - LOG_MAX);
+  scheduleLogFlush();
+};
+
+const bgLog = (msg, level = 'info', from = 'background.js') => {
+  void appendLogs([{ t: Date.now(), level, msg, from, src: 'background' }], 'background');
+};
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
   if (!sender || sender.id !== chrome.runtime.id) {
@@ -110,6 +180,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'cx_ai_answer') {
     handleAi(msg.payload).then(sendResponse).catch((e) => sendResponse({ error: String((e && e.message) || e) }));
+    return true;
+  }
+
+  if (msg.type === 'cx_ai_models') {
+    fetchAiModels().then(sendResponse).catch((e) => sendResponse({ error: String((e && e.message) || e) }));
     return true;
   }
 
@@ -135,7 +210,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const okType =
       (payload.type === 'status' && ALLOWED_STATUS_KEYS.has(payload.key)) ||
       (payload.type === 'log' && payload.line && typeof payload.line === 'object') ||
-      (payload.type === 'cmd' && payload.cmd === 'next');
+      (payload.type === 'cmd' && payload.cmd === 'next') ||
+      payload.type === 'confirm';
     if (!okType) {
       sendResponse({ ok: false });
       return;
@@ -172,6 +248,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'cx_ping') {
     const ver = (() => { try { return chrome.runtime.getManifest().version; } catch (_) { return FALLBACK_VERSION; } })();
     sendResponse({ ok: true, version: ver });
+    return true;
+  }
+
+  if (msg.type === 'cx_log_push') {
+    appendLogs(msg.payload && msg.payload.lines, sender.tab ? 'content' : 'popup')
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (msg.type === 'cx_log_read') {
+    logReady.then(() => sendResponse({ ok: true, lines: logLines.slice() }))
+      .catch(() => sendResponse({ ok: false, lines: [] }));
+    return true;
+  }
+
+  if (msg.type === 'cx_log_clear') {
+    (async () => {
+      await logReady;
+      logLines = [];
+      if (logFlushTimer) {
+        clearTimeout(logFlushTimer);
+        logFlushTimer = null;
+      }
+      try { chrome.storage.local.remove(LOG_KEY); } catch (_) {}
+      sendResponse({ ok: true });
+    })();
     return true;
   }
 });
@@ -311,6 +414,76 @@ const resolveAi = (ai) => {
   };
 };
 
+/* ---------------- 拉取可用模型列表（OpenAI 兼容 /models） ---------------- */
+const MAX_MODELS = 300;
+
+/** 兼容 {data:[{id}]} / {data:{data:[...]}} / {models:[...]} / 字符串数组等多种返回体 */
+const extractModelIds = (data) => {
+  let raw = null;
+  if (Array.isArray(data)) raw = data;
+  else if (data && typeof data === 'object') {
+    if (Array.isArray(data.data)) raw = data.data;
+    else if (data.data && Array.isArray(data.data.data)) raw = data.data.data;
+    else if (Array.isArray(data.models)) raw = data.models;
+    else if (Array.isArray(data.result)) raw = data.result;
+  }
+  if (!raw) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    const id = typeof item === 'string' ? item : (item && (item.id || item.name || item.model));
+    if (typeof id !== 'string') continue;
+    const v = id.trim().slice(0, 120);
+    if (!v || seen.has(v)) continue;
+    seen.add(v);
+    out.push(v);
+    if (out.length >= MAX_MODELS) break;
+  }
+  return out.sort((a, b) => a.localeCompare(b));
+};
+
+async function fetchAiModels() {
+  const cfg = await getCfg();
+  const ai = cfg.ai || {};
+  const r = resolveAi(ai);
+  if (!r.baseUrl) return { error: '未填写 Base URL' };
+  const check = validateEndpointUrl(r.baseUrl);
+  if (!check.ok) return { error: check.error };
+  if (!r.key) return { error: '未填写 API Key' };
+  if (!(await permitted(r.baseUrl))) {
+    return { error: '未授权访问 ' + r.baseUrl + '，请在设置页重新开关一次 AI 以触发授权' };
+  }
+
+  const url = r.baseUrl + '/models';
+  const out = await fetchWithRetry(url, {
+    method: 'GET',
+    headers: { Authorization: 'Bearer ' + r.key }
+  }, Math.min(15000, Math.max(3000, Number(r.timeout) || 30000)), 0);
+
+  if (out.error) {
+    bgLog('拉取模型列表失败：' + out.error, 'error');
+    return { error: out.error };
+  }
+  if (!out.ok) {
+    bgLog('拉取模型列表失败：HTTP ' + out.status, 'error');
+    return { error: 'HTTP ' + out.status + '（该服务商可能不支持 /models 接口）' };
+  }
+
+  let data;
+  try { data = JSON.parse(out.text || ''); } catch (_) {
+    bgLog('拉取模型列表失败：响应不是 JSON', 'error');
+    return { error: '响应不是 JSON' };
+  }
+  const models = extractModelIds(data);
+  if (!models.length) {
+    bgLog('拉取模型列表：接口未返回可用模型', 'warn');
+    return { error: '接口未返回可用模型（可继续手动填写模型名）' };
+  }
+  bgLog('拉取模型列表：' + models.length + ' 个 · ' + r.provider);
+  return { ok: true, models, provider: r.provider, baseUrl: r.baseUrl };
+}
+
 const formatAnswerValue = (val) => {
   if (val == null) return '';
   if (Array.isArray(val)) return val.map((x) => String(x == null ? '' : x).trim()).filter(Boolean).join('|');
@@ -401,53 +574,86 @@ async function handleAi(payload) {
   if (!questions.length) return { error: '没有题目' };
   if (questions.length > MAX_QUESTIONS) return { error: '单次最多 10 题' };
 
+  /* 注意：这行日志必须排在 questions 声明之后，否则会触发 TDZ：
+     ReferenceError: Cannot access 'questions' before initialization */
+  bgLog('AI 请求：' + r.provider + ' / ' + r.model + ' · ' + questions.length + ' 题');
+
   if (!(await permitted(r.baseUrl))) {
     return { error: '未授权访问 ' + r.baseUrl + '，请在设置页重新开关一次 AI 以触发授权' };
   }
 
   const isReasoner = /reasoner|^o1|^o3/i.test(r.model);
-  const makeBody = (useJsonMode) => {
-    const b = {
-      model: r.model,
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: buildUserPrompt(questions) }
-      ]
-    };
+  const userPrompt = buildUserPrompt(questions);
+  /* 部分服务商/模型（尤其是翻译类、中转站）只接受 role=user|assistant，不接受 system。
+     降级时把系统提示词并入用户消息，而不是直接丢掉，否则模型会失去输出格式约束。 */
+  const makeBody = (useJsonMode, useSystem) => {
+    const messages = useSystem
+      ? [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: userPrompt }]
+      : [{ role: 'user', content: SYSTEM_PROMPT + '\n\n' + userPrompt }];
+    const b = { model: r.model, messages: messages };
     if (!isReasoner) b.temperature = r.temperature;
     if (useJsonMode && !isReasoner) b.response_format = { type: 'json_object' };
     return b;
   };
 
   const url = r.baseUrl + '/chat/completions';
-  const budget = { remaining: 2, deadline: Date.now() + Math.min(r.timeout * 2, 65000) };
-  const sendReq = (useJsonMode, maxRetries) => fetchWithRetry(url, {
+  const budget = { remaining: 4, deadline: Date.now() + Math.min(r.timeout * 3, 90000) };
+  const sendReq = (useJsonMode, useSystem, maxRetries) => fetchWithRetry(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + r.key },
-    body: JSON.stringify(makeBody(useJsonMode))
+    body: JSON.stringify(makeBody(useJsonMode, useSystem))
   }, r.timeout, maxRetries, budget);
 
-  let out = await sendReq(r.jsonMode, 1);
-  if (!out.error && !out.ok && out.status === 400 && r.jsonMode && budget.remaining > 0 && /response_format|json_object/i.test(out.text || '')) {
-    out = await sendReq(false, 0);
+  const errBlob = (res) => String((res && res.text) || '') + ' ' + String((res && res.error) || '');
+  const wantsNoJson = (res) => /response_format|json_object|json mode/i.test(errBlob(res));
+  const wantsNoSystem = (res) => /role must be in|role .*(not allowed|invalid|unsupported)|system role/i.test(errBlob(res));
+
+  /* 服务商兼容性问题逐级降级：先去 jsonMode，再去 system 角色，最后两者都去 */
+  let out = await sendReq(r.jsonMode, true, 1);
+  if (!out.error && !out.ok && out.status === 400) {
+    const noJson = wantsNoJson(out);
+    const noSys = wantsNoSystem(out);
+    if (noJson || noSys) {
+      bgLog('AI 请求降级：' + (noSys ? '去掉 system 角色' : '') + (noJson && noSys ? ' + ' : '') + (noJson ? '去掉 json 模式' : ''));
+      out = await sendReq(noJson ? false : r.jsonMode, noSys ? false : true, 0);
+      if (!out.error && !out.ok && out.status === 400 && (wantsNoJson(out) || wantsNoSystem(out))) {
+        bgLog('AI 请求再次降级：同时去掉 system 角色与 json 模式');
+        out = await sendReq(false, false, 0);
+      }
+    }
   }
 
-  if (out.error) return { error: out.error };
+  if (out.error) {
+    bgLog('AI 请求失败：' + out.error, 'error');
+    return { error: out.error };
+  }
 
   if (!out.ok) {
-    return { error: 'HTTP ' + out.status + ' ' + String(out.text || '').slice(0, 240) };
+    const err = 'HTTP ' + out.status + ' ' + String(out.text || '').slice(0, 240);
+    bgLog('AI 请求失败：' + err, 'error');
+    return { error: err };
   }
 
   let data;
-  try { data = JSON.parse(out.text || ''); } catch (_) { return { error: '响应不是 JSON' }; }
+  try { data = JSON.parse(out.text || ''); } catch (_) {
+    bgLog('AI 响应不是 JSON', 'error');
+    return { error: '响应不是 JSON' };
+  }
 
   const text = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
   const answers = parseAnswers(text, questions.length);
-  if (!answers || !answers.length) return { error: 'AI 返回无法解析', raw: String(text).slice(0, 300) };
+  if (!answers || !answers.length) {
+    bgLog('AI 返回无法解析：' + String(text).slice(0, 160), 'warn');
+    return { error: 'AI 返回无法解析', raw: String(text).slice(0, 300) };
+  }
 
+  bgLog('AI 返回 ' + answers.length + ' 条答案 · ' + r.model);
   if (questions.length === 1) {
     const first = answers.find((a) => Number(a.i) === Number(questions[0].i || 1)) || answers[0];
-    if (!first || !first.answer) return { error: 'AI 返回空答案', raw: String(text).slice(0, 300) };
+    if (!first || !first.answer) {
+      bgLog('AI 返回空答案', 'warn');
+      return { error: 'AI 返回空答案', raw: String(text).slice(0, 300) };
+    }
     return { answer: first.answer, answers: answers, model: r.model, provider: r.provider };
   }
   return { answers: answers, model: r.model, provider: r.provider };
@@ -558,16 +764,33 @@ async function queryTiku(payload) {
     options.body = filled;
   }
 
+  let safeUrl = url;
+  try { const u = new URL(url); safeUrl = u.origin + u.pathname; } catch (_) {}
+  bgLog('外部题库查询：' + method + ' ' + safeUrl.slice(0, 120));
+
   const timeoutMs = Math.min(30000, Math.max(1000, Number(t.timeoutMs) || 6000));
   const out = await fetchWithRetry(url, options, timeoutMs, 0);
-  if (out.error) return { error: out.error };
-  if (!out.ok) return { error: 'HTTP ' + out.status };
+  if (out.error) {
+    bgLog('外部题库查询失败：' + out.error, 'error');
+    return { error: out.error };
+  }
+  if (!out.ok) {
+    bgLog('外部题库查询失败：HTTP ' + out.status, 'error');
+    return { error: 'HTTP ' + out.status };
+  }
 
   let data;
-  try { data = JSON.parse(out.text || ''); } catch (_) { return { error: '接口返回不是 JSON' }; }
+  try { data = JSON.parse(out.text || ''); } catch (_) {
+    bgLog('外部题库返回不是 JSON', 'error');
+    return { error: '接口返回不是 JSON' };
+  }
 
   const answer = pickAnswer(data, 0, false);
-  if (!answer) return { error: '接口无答案', raw: JSON.stringify(data).slice(0, 200) };
+  if (!answer) {
+    bgLog('外部题库无答案', 'warn');
+    return { error: '接口无答案', raw: JSON.stringify(data).slice(0, 200) };
+  }
+  bgLog('外部题库命中：' + String(answer).slice(0, 40));
   return { answer: answer };
 }
 
@@ -582,6 +805,8 @@ if (typeof self.__cxBgTestHook === 'function') {
     deepMerge,
     getOrigin,
     handleAi,
-    queryTiku
+    queryTiku,
+    extractModelIds,
+    fetchAiModels
   });
 }

@@ -5,6 +5,8 @@
   bottom: 18px;
   z-index: 2147483000;
   width: 306px;
+  min-width: 240px;
+  min-height: 40px;
   font: 12px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
   color: #e8eef7;
   background: rgba(18, 22, 30, 0.94);
@@ -17,6 +19,7 @@
 }
 
 #cxp-panel.min .cxp-body { display: none; }
+#cxp-panel.min { height: auto !important; }
 
 #cxp-panel .cxp-head {
   display: flex;
@@ -100,6 +103,7 @@
 #cxp-panel .cxp-log {
   height: 108px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 6px 7px 4px;
   font-size: 11px;
   line-height: 1.55;
@@ -117,7 +121,7 @@
 
 #cxp-panel .cxp-foot {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
   margin-top: 8px;
 }
@@ -246,3 +250,102 @@
   border: 1px solid rgba(79, 157, 255, 0.22);
   letter-spacing: .2px;
 }
+
+/* ---------------- 拖拽改大小：八向手柄 ---------------- */
+#cxp-panel .cxp-rs {
+  position: absolute;
+  z-index: 4;
+  touch-action: none;
+}
+
+#cxp-panel .cxp-rs-n  { top: 0; left: 12px; right: 12px; height: 5px; cursor: ns-resize; }
+#cxp-panel .cxp-rs-s  { bottom: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; }
+#cxp-panel .cxp-rs-e  { top: 12px; bottom: 12px; right: 0; width: 6px; cursor: ew-resize; }
+#cxp-panel .cxp-rs-w  { top: 12px; bottom: 12px; left: 0; width: 6px; cursor: ew-resize; }
+#cxp-panel .cxp-rs-ne { top: 0; right: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+#cxp-panel .cxp-rs-nw { top: 0; left: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+#cxp-panel .cxp-rs-se { bottom: 0; right: 0; width: 15px; height: 15px; cursor: nwse-resize; }
+#cxp-panel .cxp-rs-sw { bottom: 0; left: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+
+/* 右下角抓手：一眼看出「这里能拖」 */
+#cxp-panel .cxp-rs-se::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 0 9px 9px;
+  border-color: transparent transparent rgba(143, 192, 255, 0.42) transparent;
+  border-bottom-right-radius: 3px;
+  transition: border-color .15s;
+}
+
+#cxp-panel .cxp-rs-se:hover::after { border-bottom-color: rgba(143, 192, 255, 0.85); }
+
+/* 手动指定高度后：日志区跟着长高，超出则整体滚动 */
+#cxp-panel.cxp-sized:not(.min) { display: flex; flex-direction: column; }
+#cxp-panel.cxp-sized:not(.min) .cxp-head { flex: 0 0 auto; }
+#cxp-panel.cxp-sized:not(.min) .cxp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+#cxp-panel.cxp-sized:not(.min) .cxp-log {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 64px;
+}
+
+/* 暂停键：一键停掉全部自动化 */
+#cxp-panel .cxp-pause {
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 7px;
+  color: #ffd28a;
+  background: rgba(255, 170, 60, 0.14);
+  border-color: rgba(255, 170, 60, 0.35);
+}
+
+#cxp-panel .cxp-pause:hover {
+  background: rgba(255, 170, 60, 0.26);
+  border-color: rgba(255, 170, 60, 0.6);
+}
+
+#cxp-panel .cxp-pause.on {
+  color: #fff;
+  background: rgba(255, 110, 110, 0.36);
+  border-color: rgba(255, 110, 110, 0.7);
+}
+
+/* 暂停态：标题栏与状态点转成警示色 */
+#cxp-panel.cxp-paused .cxp-head {
+  background: linear-gradient(90deg, rgba(255, 96, 96, 0.3), rgba(255, 96, 96, 0.05));
+}
+
+#cxp-panel.cxp-paused .cxp-dot {
+  background: #ff8a8a;
+  box-shadow: 0 0 8px #ff8a8a;
+}
+
+/* 拖拽过程中别让文字被选中 */
+#cxp-panel.cxp-resizing,
+#cxp-panel.cxp-resizing .cxp-log { user-select: none; }
+
+/* 拖动 / 缩放中的降级渲染：关掉毛玻璃与大阴影，避免每帧重算背后模糊 */
+#cxp-panel.cxp-dragging {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: rgba(18, 22, 30, 0.985) !important;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.34) !important;
+  transition: none !important;
+  will-change: transform;
+}
+
+/* 交互中禁用子元素过渡与选中高亮，拖动时不会出现闪动 */
+#cxp-panel.cxp-dragging *,
+#cxp-panel.cxp-dragging *::after { transition: none !important; }
+#cxp-panel.cxp-dragging .cxp-log { user-select: none; }

@@ -58,58 +58,20 @@
     </section>
 
     <section>
-      <h3>课程题库 <b id="courseTotal">0</b> 条 / <b id="courseCount">0</b> 门</h3>
-      <label class="row"><span>启用本地题库</span><input type="checkbox" id="bank.enabled" /></label>
-      <p class="hint">关掉后本地题库<b>完全不参与</b>，答案全部来自外部题库或 AI——题库内容有错配时用这个开关最省事，不用逐门取消勾选。</p>
-      <label class="row"><span>本次导入归入课程</span><input type="text" id="importCourse" placeholder="留空则用文件名或 JSON 的 course" /></label>
-      <label class="row"><span>答案冲突时采用新答案</span><input type="checkbox" id="bank.preferNew" /></label>
-      <div id="courseList" class="courses"></div>
-      <p class="hint">取消勾选 = 该课程题库不参与匹配；导出/删除按课程维度，方便一课一个 JSON。</p>
-    </section>
-
-    <section>
-      <h3>采集待办 <b id="todoCount">0</b></h3>
-      <div id="todoList" class="courses"></div>
-      <div class="btns">
-        <button id="todoRetry" class="btn">重跑待办</button>
-        <button id="todoClear" class="btn danger">清空</button>
-      </div>
-      <p class="hint">批量采集遇到「没批改 / 没有正确答案」的页面会记到这里；等老师批改后再「重跑待办」补采，成功的会自动移出。</p>
-    </section>
-
-    <section>
-      <h3>题库冲突 <b id="conflictCount">0</b></h3>
-      <div id="conflictList" class="courses"></div>
-      <div class="btns">
-        <button id="conflictNew" class="btn">全部采用新答案</button>
-        <button id="conflictOld" class="btn ghost">全部保留旧答案</button>
-        <button id="conflictExport" class="btn ghost">导出冲突</button>
-      </div>
-      <p class="hint">同一道题出现不同答案时不会静默覆盖：灰色是题库现有答案，绿色是新来的答案，逐条或批量裁决。</p>
-    </section>
-
-    <section>
-      <h3>批量采集</h3>
-      <div class="btns">
-        <button id="batchStart" class="btn">启动批量采集</button>
-        <button id="batchStop" class="btn danger">停止</button>
-      </div>
-      <p class="hint" id="batchInfo">在「作业 / 考试列表」页启动：自动逐页打开回看页，抽取正确答案按课程入库，完成后自动回列表页。</p>
-    </section>
-
-    <section>
       <h3>AI 兜底答题</h3>
       <label class="row"><span>启用</span><input type="checkbox" id="ai.enabled" /></label>
       <label class="row"><span>服务商</span><select id="ai.provider"></select></label>
       <label class="row"><span>Base URL</span><input type="text" id="ai.baseUrl" placeholder="https://api.deepseek.com/v1" /></label>
       <label class="row"><span>API Key</span><input type="password" id="ai.apiKey" placeholder="sk-..." /></label>
       <label class="row"><span>模型</span><input type="text" id="ai.model" placeholder="deepseek-chat" /></label>
+      <label class="row"><span>可用模型</span><select id="aiModelList" class="model-select"></select></label>
       <label class="row"><span>每批合并题数</span><input type="number" id="ai.batchSize" min="1" max="10" step="1" /></label>
       <div class="btns">
+        <button id="aiFetchModels" class="btn ghost">拉取模型</button>
         <button id="aiTest" class="btn ghost">测试连通</button>
         <span id="aiResult" class="hint"></span>
       </div>
-      <p class="hint">只有本地题库没命中的题才会走 AI，且按 <code>每批合并题数</code> 打包发送，省 token。DeepSeek 用 <code>https://api.deepseek.com/v1</code> + <code>deepseek-chat</code>。</p>
+      <p class="hint">只有本地题库没命中的题才会走 AI，且按 <code>每批合并题数</code> 打包发送，省 token。点「拉取模型」从服务商 <code>/models</code> 接口获取可用模型并下拉选择，也仍可手动填写模型名。翻译、向量、语音类模型会被标注出来，它们不能用来答题。</p>
     </section>
 
     <section>
@@ -125,20 +87,25 @@
       <p class="hint">兼容 TikuAdapter / 8060 一类适配器：<code>{{q}}</code> 是题干占位，返回体里出现 <code>answer</code> / <code>ans</code> / <code>data</code> 任一字段即可自动提取。</p>
     </section>
 
-    <section>
-      <h3>题库 <b id="bankCount">0</b> 条</h3>
-      <div class="btns">
-        <button id="importFile" class="btn">导入文件</button>
-        <button id="exportBank" class="btn ghost">导出 JSON</button>
-        <button id="clearBank" class="btn danger">清空题库</button>
+    <section id="logBoard">
+      <h3>运行日志 <span id="logStat" class="log-stat">0 条</span></h3>
+      <div class="btns log-tools">
+        <button id="logRefresh" class="btn ghost">刷新</button>
+        <button id="logCopy" class="btn ghost">复制</button>
+        <button id="logExport" class="btn ghost">导出</button>
+        <button id="logClear" class="btn danger">清空</button>
       </div>
-      <input type="file" id="fileInput" accept=".json,.txt" hidden />
-      <textarea id="bankText" placeholder="粘贴 JSON 或文本格式：&#10;题目：JavaScript 中用于声明常量的关键字是？&#10;答案：A&#10;类型：单选"></textarea>
-      <div class="btns">
-        <button id="importText" class="btn">导入粘贴内容</button>
-        <button id="copyPending" class="btn ghost">复制待补题目 <b id="pendingCount">0</b></button>
+      <div class="log-filters">
+        <div class="log-levels" id="logLevels">
+          <button class="mini active" data-level="all">全部</button>
+          <button class="mini" data-level="info">信息</button>
+          <button class="mini" data-level="warn">警告</button>
+          <button class="mini" data-level="error">错误</button>
+        </div>
+        <input type="search" id="logSearch" placeholder="搜索日志…" />
       </div>
-      <p class="hint">答案支持 <code>A</code> / <code>AB</code> / <code>正确</code> / 选项原文 / 填空多空用 <code>|</code> 分隔。</p>
+      <div id="logList" class="log-list" aria-live="polite"></div>
+      <p class="hint">汇总页面脚本与后台 AI / 接口请求日志，实时更新；最多保留 400 条，密钥自动脱敏。</p>
     </section>
 
     <section>
